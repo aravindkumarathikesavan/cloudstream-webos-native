@@ -6,6 +6,7 @@
 #include "core/redact.hpp"
 #include "player/link_priority.hpp"
 #include "player/media_factory.hpp"
+#include "player/track_label.hpp"
 #include "settings/preferences.hpp"
 #include "settings/proxy_rules.hpp"
 #include "ui/theme/theme.hpp"
@@ -37,6 +38,8 @@ namespace {
 
 // The control bar hides this long after the last key press or the start of playback.
 constexpr double kControlsHideMs = 4000;
+constexpr double kOpenWaitMs = 20000;   // for a link to start before the next one is tried
+constexpr double kCheckWaitMs = 15000;  // for a link, once a site has asked for a check
 constexpr double kUpNextMs = 8000;  // the card before the next episode starts by itself
 constexpr const char *kCat = "csweb";
 
@@ -60,12 +63,6 @@ std::string host_of(const std::string &url) {
     std::string host = url.substr(start + 3, end == std::string::npos ? std::string::npos : end - start - 3);
     if (const size_t at = host.rfind('@'); at != std::string::npos) host.erase(0, at + 1);
     return host;
-}
-
-std::string track_name(const TrackInfo &t) {
-    std::string name = !t.title.empty() ? t.title : !t.language.empty() && t.language != "und" ? t.language : "Track " + std::to_string(t.index);
-    if (!t.codec_label.empty()) name += " (" + t.codec_label + ")";
-    return name;
 }
 
 constexpr float kTopTextW = 1300;  // clear of the quality tags
@@ -175,6 +172,10 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
     tool("Sources", "link", "player.sources", [this](Ui &ui) { open_sources(ui); });
     tool("Subtitles", "subtitles", "player.subtitles", [this](Ui &ui) { open_subtitles(ui); });
     tool("Tracks", "audio", "player.tracks", [this](Ui &ui) { open_tracks(ui); });
+    resize_ = player::resize_mode(s_.settings->get_int(settings::kResizeMode, 0));
+    // Only its icon beside Episodes: five words do not fit in the row with the times.
+    tool(target_.episodes.size() > 1 ? "" : "Resize", "aspect", "player.resize", [this](Ui &ui) { next_resize(ui); })
+        .accessible_label = "Resize";
     // isThereEpisodes: more than one episode in the list.
     tool("Episodes", "episodes", "player.episodes", [this](Ui &ui) { open_episodes(ui); }).set_visible(target_.episodes.size() > 1);
     bar_->set_visible(false);
@@ -298,6 +299,7 @@ void PlayerScreen::load_links() {
                 // RepoLinkGenerator: an address already listed is not listed again.
                 if (std::any_of(links_.begin(), links_.end(), [&](const runtime::Link &l) { return l.url == found.url; })) return;
                 links_.push_back(std::move(found));
+                if (std::exchange(waiting_hidden_, false)) loading_spinner_->set_visible(true);
                 const auto &l = links_.back();
                 WNK_LOGD(kCat, "link: %s %s %s from %s", l.name.c_str(), runtime::quality_label(l.quality).c_str(),
                          l.link_type.c_str(), host_of(l.url).c_str());
@@ -305,42 +307,48 @@ void PlayerScreen::load_links() {
             } else if (ev == "subtitle") {
                 subtitles_.push_back(runtime::parse_subtitle(e));
             } else if (ev == "site_check" && links_.empty()) {
-                loading_text_->set_text(runtime::site_check_text(e, "You can wait, or go back."));
+                site_check_ = runtime::site_check_reason(e);
+                if (Ui *u = this->ui()) site_check_ms_ = u->now_ms();
+                if (!waiting_hidden_) loading_text_->set_text(runtime::site_check_text(e, "You can wait, or go back."));
             }
         }),
         core::guarded(life_.weak(), [this](bool ok, const std::string &error) {
             request_ = 0;
             loading_ = false;
             if (!ok) load_error_ = error;
+            // "Did not finish in time" is only what the check led to.
+            const bool checked = links_.empty() && !(site_check_.empty() && target_.site_check.empty());
+            if (checked) load_error_ = site_check_.empty() ? target_.site_check : site_check_;
             WNK_LOGI(kCat, "links loaded: %zu links, %zu subtitles%s%s", links_.size(), subtitles_.size(),
                      ok ? "" : ", error: ", error.c_str());
             // GeneratorPlayer: Success or Failure both start the player (Failure with a toast).
             if (Ui *u = this->ui()) {
-                if (!ok && !error.empty() && error != "Cancelled") u->toast(error, 4000);
+                if (!ok && !checked && !error.empty() && error != "Cancelled") u->toast(error, 4000);
                 if (!started_) start_best(*u);
             }
         }));
 }
 
 void PlayerScreen::links_changed() {
-    size_t usable = 0;
-    bool auto_skip = false;
+    // Called for every link found, so only the new ones are looked at; nothing shows them once one plays.
+    if (started_) return;
     const auto prefs = link_preferences(s_);
-    for (const auto &l : links_) {
+    for (; looked_at_ < links_.size(); ++looked_at_) {
+        const auto &l = links_[looked_at_];
         if (!player::playable(l)) continue;
-        ++usable;
-        if (player::link_priority(l, prefs) >= player::kAutoSkipPriority) auto_skip = true;
+        ++usable_;
+        if (player::link_priority(l, prefs) >= player::kAutoSkipPriority) auto_skip_ = true;
     }
     loading_text_->set_text(links_.empty() ? "Finding links…" : "Finding links… " + std::to_string(links_.size()) + " found");
-    if (usable > 0) {
+    if (usable_ > 0) {
         const bool was_hidden = !skip_->visible();
-        skip_->set_text("Skip loading (" + std::to_string(usable) + ")");
+        skip_->set_text("Skip loading (" + std::to_string(usable_) + ")");
         skip_->set_visible(true);
         if (was_hidden) {
             if (Ui *u = this->ui()) u->focus(skip_);
         }
     }
-    if (!started_ && auto_skip) {
+    if (auto_skip_ || (out_of_links_ && usable_ > 0)) {
         if (Ui *u = this->ui()) start_best(*u);
     }
 }
@@ -524,7 +532,7 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
         if (to == PlayState::Ready) {
             if (playback_start_ms_ == 0 && this->ui()) playback_start_ms_ = this->ui()->now_ms();
             if (current_ < links_.size()) populate_quality_badges(links_[current_], &snap);
-            controller_->set_video_area({0, 0, 1920, 1080});
+            if (snap.format.video) place_video(snap.format.video->width, snap.format.video->height);
             variants_ = snap.info.video_variants;
             if (reopen_at_us_ != kNoTime) {
                 // Opened again for another quality: continue there (a live stream rejoins its edge).
@@ -576,8 +584,9 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
         }
         show_controls();
     }));
-    controller_->set_video_area({0, 0, 1920, 1080});
+    place_video(0, 0);  // the whole screen until the picture's size is known
     controller_->open(link.url);
+    opened_ms_ = ui.now_ms();
     show_controls();
 }
 
@@ -607,6 +616,12 @@ void PlayerScreen::next_mirror(Ui &ui) {
         }
     }
     no_links("No more links to try");
+    if (!loading_) return;
+    // The plugin is still looking: what it finds next plays at once.
+    started_ = false;
+    out_of_links_ = true;
+    loading_spinner_->set_visible(true);
+    loading_text_->set_text("The links found so far did not play. Looking for more…");
 }
 
 std::string PlayerScreen::link_source(const runtime::Link &l) const {
@@ -730,6 +745,12 @@ void PlayerScreen::update(Ui &ui, float dt) {
         no_links("The TV's video decoder is still held by the previous video. Close the app and open it "
                  "again to play", false);
     }
+    if (loading_ && links_.empty() && !waiting_hidden_ && !site_check_.empty() && ui.now_ms() - site_check_ms_ > kCheckWaitMs) {
+        // Plugins wait a minute for each address behind a check. The request goes on, in case another answers.
+        waiting_hidden_ = true;
+        load_error_ = site_check_;
+        no_links("No links found");
+    }
     if (next_pending_) {
         next_pending_ = false;
         next_mirror(ui);
@@ -749,6 +770,14 @@ void PlayerScreen::update(Ui &ui, float dt) {
     }
     if (!controller_) return;
     const PlaybackSnapshot s = controller_->snapshot();
+    if (s.state == PlayState::Opening && torrent_hash_.empty() && ui.now_ms() - opened_ms_ > kOpenWaitMs) {
+        // A server that answers but sends next to nothing never fails by itself.
+        WNK_LOGW(kCat, "link %zu did not start in %.0f s", current_, kOpenWaitMs / 1000);
+        errored_.insert(current_);
+        ui.toast("This link did not start; trying the next one.", 3000);
+        next_mirror(ui);
+        return;
+    }
     position_us_ = s.position_us;
     if (s.duration_us > 0) duration_us_ = s.duration_us;
     if (s.state == PlayState::Playing) {
@@ -760,6 +789,11 @@ void PlayerScreen::update(Ui &ui, float dt) {
     }
     if (current_ < links_.size() && (detected_quality_.resolution.empty() || (s.format.video && s.format.video->width > 0))) {
         populate_quality_badges(links_[current_], &s);
+    }
+    // An adaptive stream may change to a rendition of another shape.
+    if (s.format.video && s.format.video->width > 0 && s.format.video->height > 0 &&
+        (s.format.video->width != video_w_ || s.format.video->height != video_h_)) {
+        place_video(s.format.video->width, s.format.video->height);
     }
     const bool busy = s.state == PlayState::Opening || s.state == PlayState::Seeking || s.buffering;
     if (busy || s.state == PlayState::Playing) {
@@ -842,6 +876,7 @@ std::string PlayerScreen::info_text(bool live) const {
 
 void PlayerScreen::open_sources(Ui &ui) {
     auto d = std::make_unique<GlassDialog>("Sources", loading_ ? "Still loading links…" : std::string());
+    d->set_panel_width(1160);  // source names are often whole file names
     Dialog *dlg = d.get();
     auto &list = d->add_list();
     View *current = nullptr;
@@ -876,7 +911,7 @@ void PlayerScreen::open_subtitles(Ui &ui) {
     }).set_checked(external_sub_ < 0 && embedded < 0);
     for (size_t i = 0; i < subtitles_.size(); i++) {
         const auto &sub = subtitles_[i];
-        list.add<SheetRow>(sub.lang.empty() ? "Subtitle " + std::to_string(i + 1) : sub.lang, "From the source",
+        list.add<SheetRow>(player::subtitle_file_label(sub.lang, i + 1), "From the source",
                              [this, dlg, i](Ui &u) {
                                  dlg->dismiss(u);
                                  select_external_subtitle(u, i);
@@ -884,10 +919,12 @@ void PlayerScreen::open_subtitles(Ui &ui) {
             .set_checked(external_sub_ == static_cast<int>(i))
             .name = "subs.file." + std::to_string(i);
     }
+    size_t in_video = 0;
     for (const TrackInfo &t : tracks_) {
         if (t.type != TrackType::Subtitle || t.subtitle == SubtitleKind::None) continue;
         const int index = t.index;
-        list.add<SheetRow>(track_name(t), "In the video",
+        const player::TrackLabel label = player::subtitle_label(t, ++in_video);
+        list.add<SheetRow>(label.name, label.detail,
                              [this, dlg, index](Ui &u) {
                                  external_sub_ = -1;
                                  if (controller_) controller_->set_subtitle_track(index);
@@ -1052,7 +1089,8 @@ void PlayerScreen::open_tracks(Ui &ui) {
         if (t.type != TrackType::Audio) continue;
         ++count;
         const int index = t.index;
-        auto &b = list.add<SheetRow>(track_name(t), "",
+        const player::TrackLabel label = player::audio_label(t, count);
+        auto &b = list.add<SheetRow>(label.name, label.detail,
                                        [this, dlg, index](Ui &u) {
                                            if (controller_) controller_->set_audio_track(index);
                                            dlg->dismiss(u);
@@ -1065,6 +1103,19 @@ void PlayerScreen::open_tracks(Ui &ui) {
     d->add_button("Close");
     ui.show_dialog(std::move(d));
     if (focus) ui.focus(focus);
+}
+
+void PlayerScreen::next_resize(Ui &ui) {
+    resize_ = player::next_resize(resize_);
+    s_.settings->set(settings::kResizeMode, static_cast<int>(resize_));
+    place_video(video_w_, video_h_);
+    ui.toast(player::resize_label(resize_), 1500);
+}
+
+void PlayerScreen::place_video(int width, int height) {
+    video_w_ = width;
+    video_h_ = height;
+    if (controller_) controller_->set_video_area(player::video_area(resize_, width, height));
 }
 
 void PlayerScreen::set_quality(Ui &ui, player::PinnedQuality q) {

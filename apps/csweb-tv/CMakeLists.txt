@@ -174,7 +174,9 @@ add_library(csweb_player STATIC
         src/player/media_factory.cpp
         src/player/merged_source.cpp
         src/player/sniffing_source.cpp
-        src/player/subtitle_file.cpp)
+        src/player/subtitle_file.cpp
+        src/player/track_label.cpp
+        src/player/video_area.cpp)
 target_link_libraries(csweb_player PUBLIC csweb_core wnk_media wnk_media_ffmpeg wnk_media_ndl wnk_media_starfish)
 
 # ---- csweb-tv: the app ------------------------------------------------------------------------------
@@ -186,6 +188,7 @@ add_executable(csweb-tv
         src/ui/dialogs/clear_watch_history.cpp
         src/ui/dialogs/multi_select.cpp
         src/ui/dialogs/plugin_dialog_host.cpp
+        src/ui/dialogs/plugin_panel.cpp
         src/ui/screens/details_screen.cpp
         src/ui/screens/extensions_screen.cpp
         src/ui/screens/home_screen.cpp
@@ -195,6 +198,7 @@ add_executable(csweb-tv
         src/ui/screens/provider_test_screen.cpp
         src/ui/screens/runtime_setup_screen.cpp
         src/ui/screens/search_screen.cpp
+        src/ui/screens/section_screen.cpp
         src/ui/screens/settings_screen.cpp
         src/ui/screens/setup_screen.cpp
         src/ui/screens/splash_screen.cpp
@@ -404,6 +408,11 @@ if (WNK_BUILD_TESTS)
     target_link_libraries(csweb_test_pill_button PRIVATE wnk_app)
     target_compile_definitions(csweb_test_pill_button PRIVATE CSWEB_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
     add_test(NAME csweb.pill_button COMMAND csweb_test_pill_button)
+    add_executable(csweb_test_sheet_row tests/test_sheet_row.cpp src/ui/widgets/sheet_row.cpp src/ui/widgets/icons.cpp
+                   src/ui/theme/theme.cpp)
+    target_include_directories(csweb_test_sheet_row PRIVATE "${PROJECT_SOURCE_DIR}/tests/unit" "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(csweb_test_sheet_row PRIVATE wnk_app)
+    add_test(NAME csweb.sheet_row COMMAND csweb_test_sheet_row)
     add_executable(csweb_test_fallback_fonts tests/test_fallback_fonts.cpp)
     target_include_directories(csweb_test_fallback_fonts PRIVATE "${PROJECT_SOURCE_DIR}/tests/unit")
     target_compile_definitions(csweb_test_fallback_fonts PRIVATE
@@ -412,7 +421,7 @@ if (WNK_BUILD_TESTS)
             CSWEB_APP_FONT="${_csweb_fonts}/AtkinsonHyperlegible-Regular.ttf")
     target_link_libraries(csweb_test_fallback_fonts PRIVATE wnk_render)
     add_test(NAME csweb.fallback_fonts COMMAND csweb_test_fallback_fonts)
-    foreach (t link_priority merged_source sniffing_source subtitle_file)
+    foreach (t link_priority merged_source sniffing_source subtitle_file track_label video_area)
         add_executable(csweb_test_${t} tests/test_${t}.cpp)
         target_include_directories(csweb_test_${t} PRIVATE "${PROJECT_SOURCE_DIR}/tests/unit")
         target_link_libraries(csweb_test_${t} PRIVATE csweb_player)

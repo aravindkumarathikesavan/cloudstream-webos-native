@@ -21,6 +21,7 @@
 #include "player/link_priority.hpp"
 #include "player/media_factory.hpp"
 #include "player/subtitle_file.hpp"
+#include "player/video_area.hpp"
 #include "settings/proxy_rules.hpp"
 #include "runtime/runtime_types.hpp"
 #include "ui/widgets/quality_badge.hpp"
@@ -84,6 +85,9 @@ class PlayerScreen : public wnk::ui::Screen {
     void open_subtitles(wnk::ui::Ui &ui);
     // CloudStream's Tracks dialog (player_select_tracks): the stream's video qualities, then its audio.
     void open_tracks(wnk::ui::Ui &ui);
+    // CloudStream's resize button: the next of Fit, Stretch and Zoom, kept for every video (nextResize).
+    void next_resize(wnk::ui::Ui &ui);
+    void place_video(int width, int height);  // where the mode puts a picture of this size
     // Plays the current link again with `q` (automatic when empty), where it was.
     void set_quality(wnk::ui::Ui &ui, player::PinnedQuality q);
     void select_external_subtitle(wnk::ui::Ui &ui, size_t index, bool by_itself = false);
@@ -112,6 +116,14 @@ class PlayerScreen : public wnk::ui::Screen {
     bool started_ = false;   // a link was chosen (GeneratorPlayer.isPlayerActive)
     size_t current_ = SIZE_MAX;
     std::string load_error_;
+    size_t usable_ = 0;            // of links_, as far as links_changed() has looked
+    size_t looked_at_ = 0;
+    bool auto_skip_ = false;
+    bool out_of_links_ = false;    // all found so far failed: the next one found plays at once
+    double opened_ms_ = 0;         // when the current link was opened, until it plays
+    std::string site_check_;       // a site asked for a check while links were looked for
+    double site_check_ms_ = 0;     // when the last one did
+    bool waiting_hidden_ = false;  // said so and stopped the spinner; a link that still comes plays
 
     std::unique_ptr<wnk::media::PlaybackController> controller_;
     std::vector<wnk::media::TrackInfo> tracks_;
@@ -120,6 +132,8 @@ class PlayerScreen : public wnk::ui::Screen {
     int64_t reopen_at_us_ = wnk::media::kNoTime;        // where to continue after a quality change
     int external_sub_ = -1;  // index into subtitles_ when a plugin subtitle file is shown
     std::vector<std::shared_ptr<const wnk::media::SubtitleCue>> external_cues_;
+    player::ResizeMode resize_ = player::ResizeMode::Fit;
+    int video_w_ = 0, video_h_ = 0;  // the picture's size as it was last placed
     int64_t sub_delay_us_ = 0;     // positive: subtitles later
     bool subs_auto_done_ = false;  // auto-select ran (once per player)
     int64_t position_us_ = wnk::media::kNoTime;

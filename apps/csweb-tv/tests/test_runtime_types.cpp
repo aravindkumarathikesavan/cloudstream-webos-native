@@ -99,6 +99,7 @@ TEST("links_and_quality") {
 TEST("what_is_said_about_a_sites_check") {
     CHECK_EQ(site_check_text({{"event", "site_check"}, {"message", "This site asks"}}, "Wait."), std::string("This site asks. The plugin is still trying. Wait."));
     CHECK(site_check_text({{"message", 3}}, "Wait.").rfind("This site asks for a check", 0) == 0);
+    CHECK_EQ(site_check_reason({{"message", "This site asks"}}), std::string("This site asks"));
     CHECK_EQ(error_text("Could not load: ", "This site asks"), std::string("This site asks."));
     CHECK_EQ(error_text("Could not load: ", "timeout"), std::string("Could not load: timeout"));
 }

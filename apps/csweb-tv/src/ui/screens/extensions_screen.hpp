@@ -39,7 +39,6 @@ class RepositoryScreen : public MenuScreen {
  private:
     void fetch();
     void rebuild();
-    void open_settings(wnk::ui::Ui &ui, const plugins::InstalledPlugin &p);
 
     app::Services &s_;
     plugins::RepositoryData repo_;

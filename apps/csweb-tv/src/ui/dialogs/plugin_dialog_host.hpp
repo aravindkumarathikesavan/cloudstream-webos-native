@@ -26,6 +26,8 @@ class PluginDialogHost {
         : runtime_(runtime), image_dir_(std::move(image_dir)) {}
     // dialog, dialog_closed, toast and open_url events (RuntimeClient::on_dialog).
     void handle(wnk::ui::Ui &ui, const nlohmann::json &event);
+    // The runtime stopped: nobody is left to answer the shown dialog.
+    void runtime_gone(wnk::ui::Ui &ui) { close_current(ui); }
 
  private:
     struct Field {
@@ -48,6 +50,7 @@ class PluginDialogHost {
     std::string current_heading_;  // title + message of the shown dialog: in-place redraw only when unchanged
     bool answered_ = false;  // the shown dialog was answered: its dismissal is not a cancel
     std::vector<Field> fields_;
+    bool heading_ = false;  // the next label built is the dialog's heading (it has no title of its own)
 };
 
 }  // namespace csweb::ui

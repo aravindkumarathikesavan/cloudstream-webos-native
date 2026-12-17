@@ -5,8 +5,10 @@
 #include "settings/preferences.hpp"
 #include "ui/theme/theme.hpp"
 #include "ui/widgets/glass_dialog.hpp"
+#include "ui/widgets/page_keys.hpp"
 #include "ui/widgets/pill_button.hpp"
 #include "ui/widgets/poster_card.hpp"
+#include "ui/widgets/sheet_row.hpp"
 #include "ui/widgets/side_menu.hpp"
 #include "ui/widgets/type_chips.hpp"
 #include "wnk/log.hpp"
@@ -45,7 +47,7 @@ SearchScreen::SearchScreen(app::Services &s) : MenuScreen("Search"), s_(s) {
     style_field(*field_);
     field_->name = "search.field";
     field_->set_max_length(120);
-    field_->set_width(Dim::fixed(1180));
+    field_->set_width(Dim::fixed(940));
     field_->set_on_change([this](Ui &ui, const std::string &text) { text_changed(ui, text); });
     field_->set_on_submit([this](Ui &ui, const std::string &q) { search(ui, q); });
     // Issue #22: closing LG's keyboard with Back keeps the text without searching, so the search
@@ -53,6 +55,10 @@ SearchScreen::SearchScreen(app::Services &s) : MenuScreen("Search"), s_(s) {
     auto &go = bar.add<PillButton>("Search", "search", PillButton::Style::Primary,
                                    [this](Ui &ui) { search(ui, field_->text()); }, theme::kPillH);
     go.name = "search.go";
+    source_button_ = &bar.add<PillButton>("All sources", "extensions", PillButton::Style::Glass,
+                                          [this](Ui &ui) { choose_source(ui); }, theme::kPillH);
+    source_button_->set_max_width(440);
+    source_button_->name = "search.source";
     status_ = &content.add<Label>("");
     status_->set_muted(true).set_max_lines(2);
     status_->set_font_size(theme::kLabel);
@@ -91,7 +97,7 @@ SearchScreen::SearchScreen(app::Services &s) : MenuScreen("Search"), s_(s) {
 
     results_ = &page.add<Column>(8);
     results_->set_width(Dim::fill());
-    hint_ = &results_->add<Label>("Results from every installed source appear here, grouped by source.");
+    hint_ = &results_->add<Label>("Results appear here, grouped by source.");
     hint_->set_padding({kRowLead, 0, 60, 0});
     hint_->set_muted(true).set_max_lines(2);
 
@@ -122,6 +128,13 @@ void SearchScreen::start_query(Ui &ui, const std::string &query) {
     search(ui, query);
 }
 
+void SearchScreen::start_in_source(Ui &ui, const std::string &provider) {
+    source_ = provider;
+    source_button_->set_text(provider);
+    ui.focus(field_);
+    field_->begin_editing(ui);
+}
+
 SearchScreen::~SearchScreen() {
     cancel();
     suggest_cancel_.cancel();
@@ -131,6 +144,36 @@ void SearchScreen::refresh_chips() {
     // The chips of the providers left after the language and media filters (SearchFragment.reloadRepos).
     const auto valid = settings::preferred_providers(s_.plugins->providers(), settings::read_filters(*s_.settings), false);
     chips_->set(valid, settings::get_set(*s_.settings, settings::kSearchTypes, settings::default_chip_types()));
+}
+
+void SearchScreen::choose_source(Ui &ui) {
+    auto d = std::make_unique<GlassDialog>("Search in");
+    GlassDialog *dlg = d.get();
+    auto &list = d->add_list();
+    View *current = nullptr;
+    auto add = [&](const std::string &label, const std::string &value) {
+        auto &b = list.add<SheetRow>(label, "", [this, dlg, value](Ui &u) {
+            dlg->dismiss(u);
+            if (source_ == value) return;
+            source_ = value;
+            source_button_->set_text(value.empty() ? "All sources" : value);
+            if (!query_.empty()) search(u, query_);
+        });
+        b.set_checked(value == source_);
+        b.name = "search.source." + value;
+        if (value == source_) current = &b;
+    };
+    add("All sources", "");
+    // Any source can be asked by name, whatever the language and media filters say.
+    std::vector<std::string> names;
+    for (const auto &p : s_.plugins->providers()) names.push_back(p.name);
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    for (const auto &n : names) add(n, n);
+    dlg->on_key = [&list](Ui &u, const wnk::input::ActionEvent &e) { return page_list(u, list, e); };
+    d->add_button("Close");
+    ui.show_dialog(std::move(d));
+    if (current) ui.focus(current);
 }
 
 void SearchScreen::cancel() {
@@ -325,10 +368,15 @@ void SearchScreen::search(Ui &, const std::string &raw) {
     s_.settings->set(kHistoryKey, next.dump());
     show_history();
 
-    const auto active = settings::search_providers(s_.plugins->providers(), settings::read_filters(*s_.settings),
-                                                   chips_->selected());
+    if (!source_.empty() && s_.plugins->provider(source_) == nullptr) {  // its plugin was removed
+        source_.clear();
+        source_button_->set_text("All sources");
+    }
+    const auto active = !source_.empty() ? std::vector<std::string>{source_}
+                                         : settings::search_providers(s_.plugins->providers(), settings::read_filters(*s_.settings),
+                                                                      chips_->selected());
     asked_ = active.size();
-    skipped_ = s_.plugins->providers().size() - std::min(active.size(), s_.plugins->providers().size());
+    skipped_ = !source_.empty() ? 0 : s_.plugins->providers().size() - std::min(active.size(), s_.plugins->providers().size());
     WNK_LOGI(kCat, "search: %zu of %zu sources", active.size(), s_.plugins->providers().size());  // not the query
     for (const std::string &provider : active) {
         auto items = std::make_shared<std::vector<runtime::SearchResult>>();

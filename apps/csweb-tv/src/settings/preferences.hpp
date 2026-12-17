@@ -30,6 +30,7 @@ inline constexpr const char *kPreferMediaTypes = "prefer_media_type_key_2";
 inline constexpr const char *kSearchTypes = "search_pref_tags";
 inline constexpr const char *kSearchSuggestions = "search_suggestions_enabled";  // on by default
 inline constexpr const char *kHomeTypes = "home_pref_homepage";
+inline constexpr const char *kResizeMode = "resize_mode";  // DataStoreHelper.resizeMode: player/video_area.hpp
 inline constexpr const char *kPinnedProviders = "user_pinned_providers";  // DataStoreHelper.pinnedProviders, oldest first
 inline constexpr const char *kSiteChecks = "csweb_site_checks";  // provider: the operation a site's check stopped last
 inline constexpr const char *kQualityPref = "quality_pref_key";
@@ -95,6 +96,14 @@ std::vector<std::string> search_providers(const std::vector<runtime::Provider> &
 std::vector<runtime::Provider> home_providers(const std::vector<runtime::Provider> &valid,
                                               const std::set<std::string> &chosen_types,
                                               const std::vector<std::string> &pinned = {});
+// The sources with a home page that `chosen_types` leaves out (not those only for adults), and the types
+// that would bring them back: a plugin's new live channels are not to look as if they were missing.
+struct HiddenSources {
+    size_t count = 0;
+    std::set<std::string> types;
+};
+HiddenSources hidden_home_sources(const std::vector<runtime::Provider> &valid, const std::set<std::string> &chosen_types,
+                                  const std::vector<std::string> &pinned);
 std::vector<std::string> pinned_providers(const SettingsStore &s);
 void toggle_pinned(SettingsStore &s, const std::string &provider);
 // Providers last stopped by a site's check for a person, marked in the source chooser. The mark goes when the
@@ -123,5 +132,8 @@ std::string subtitle_language(const SettingsStore &s);  // "en" by default, "" f
 // SubtitleData.matchesLanguageCode: the IETF tag of a plugin's subtitle language field ("en",
 // "eng", "English", "English (CC)", "Português") equals `tag`. Names match on their start.
 bool subtitle_matches(const std::string &lang_field, const std::string &tag);
+// SubtitleHelper.fromTagToLanguageName: the English name of a language given as a code ("hi", "hin",
+// "en-US") or as text starting with its name ("Hindi DDP 5.1"); "" when it is none we know.
+std::string language_name(const std::string &field);
 
 }  // namespace csweb::settings

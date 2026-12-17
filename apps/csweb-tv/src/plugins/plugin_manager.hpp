@@ -52,6 +52,8 @@ class PluginManager {
     void start();
     // Called by the owner on every RuntimeClient::on_ready (first start and restarts).
     void on_runtime_ready();
+    // It stopped, for now or for good: nothing is asked of it until on_runtime_ready, which loads every plugin.
+    void on_runtime_gone() { runtime_ready_ = false; }
 
     const std::vector<RepositoryData> &repositories() const { return repos_; }
     const std::vector<InstalledPlugin> &installed() const { return installed_; }

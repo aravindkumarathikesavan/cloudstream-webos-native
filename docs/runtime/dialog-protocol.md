@@ -27,7 +27,8 @@ unchanged; only the Android framework classes underneath it are headless.
 | `Handler`/`Looper` (`Looper.getMainLooper()`, `post`, `postDelayed`, messages), `Dispatchers.Main`, `Activity.runOnUiThread` | run on the runtime's main looper, a thread of its own, as on Android's UI thread (see below) |
 | `BitmapFactory.decode*` + `ImageView.setImageBitmap` (PNG, JPEG, GIF, WebP up to 4 MiB) | an `image` the app draws (a login QR code); pixel graphics (`createBitmap`, `Canvas`) unsupported |
 | `context.startActivity(Intent(ACTION_VIEW, Uri.parse("https://…")))` | `open_url` event: the app shows the link to open on a phone; other intents unsupported |
-| "Restart the app" after saving: `startActivity(Intent.makeRestartActivityTask(…))` | done without a restart: the app loads the plugin again when its settings close |
+| "Restart the app" after saving: `startActivity(Intent.makeRestartActivityTask(…))`, or `getLaunchIntentForPackage` (null: there is no launcher) with `AlarmManager`/`Process.killProcess`/`Runtime.exit` behind it | no restart: the settings close once that code returns (unless it shows another dialog), what it toasts about restarting by hand is dropped, and the app loads the plugin again |
+| `Dialog.getWindow()`: `setBackgroundDrawable`, `setLayout`, `setDimAmount`, flags | accepted, changes nothing: the app places and styles dialogs |
 | `CookieManager.getInstance().removeAllCookies(…)`, `flush()` | the WebView cookie store is always empty (there is no WebView); clearing it succeeds |
 | A plugin without settings (`openSettings` is null) | `unsupported` event "plugin has no settings"; the app says "This plugin has no settings." |
 | `openSettings` casting its context to an Activity type (`context as AppCompatActivity`) | called again with a headless instance of that type (see below) |
@@ -141,6 +142,8 @@ Runtime → app, JSON lines on stdout:
 
 - View `type`: `column`, `row` (with `children`), `label`, `text-field`, `checkbox`, `switch`, `toggle`,
   `button`, `image`, `space`. Optional `"enabled": false`. Hidden (`GONE`/`INVISIBLE`) views are left out.
+- `"scroll": true` on a `column`: a `ScrollView`. When it is in the dialog's outermost column the app keeps what
+  follows it (Save, Cancel) in view below the list, and Right goes there from the list.
 - `image`: `mime` (`image/png`, `image/jpeg`, `image/gif`, `image/webp`), `width`, `height` (from the
   image's header) and `data`, the encoded bytes in base64 (at most 4 MiB); optional `text` (the content
   description). The app checks the bytes match the type, writes them to `<tmp>/dialog-images/<sha256>.<ext>`

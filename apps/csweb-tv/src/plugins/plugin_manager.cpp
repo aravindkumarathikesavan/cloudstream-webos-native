@@ -249,6 +249,8 @@ bool PluginManager::loading() const {
 }
 
 void PluginManager::reload(const std::string &id) {
+    // A runtime that stopped (a settings request ends that way too) loads every plugin when it is back.
+    if (!runtime_ready_) return;
     for (const auto &p : installed_) {
         if (p.id != id || !p.enabled) continue;
         const InstalledPlugin copy = p;

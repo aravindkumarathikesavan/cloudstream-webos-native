@@ -84,6 +84,17 @@ public class Dialog implements DialogInterface {
         onShow = listener;
     }
 
+    private final android.view.Window window = new android.view.Window();
+
+    /** Never null; what is set on it changes nothing (see Window). */
+    public android.view.Window getWindow() {
+        return window;
+    }
+
+    public final boolean requestWindowFeature(int featureId) {
+        return window.requestFeature(featureId);
+    }
+
     private boolean created;
 
     /** AlertDialog builds its content here, before the first show(), as Dialog.onCreate does on Android. */

@@ -3,6 +3,7 @@
 
 #include "ui/theme/theme.hpp"
 #include "ui/widgets/icons.hpp"
+#include "ui/widgets/in_view.hpp"
 
 #include <algorithm>
 
@@ -106,6 +107,7 @@ void PillButton::update(Ui &ui, float dt) {
 }
 
 void PillButton::draw(Ui &ui) {
+    if (!in_view(*this)) return;
     auto &r = ui.renderer();
     const wnk::Rect f = frame();
     const bool focused = ui.is_focused(this);

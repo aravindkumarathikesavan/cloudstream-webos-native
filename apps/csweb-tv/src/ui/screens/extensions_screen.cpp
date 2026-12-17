@@ -2,7 +2,8 @@
 #include "ui/screens/extensions_screen.hpp"
 
 #include "core/guard.hpp"
-#include "plugins/settings_support.hpp"
+#include "settings/preferences.hpp"
+#include "ui/dialogs/plugin_panel.hpp"
 #include "ui/theme/theme.hpp"
 #include "ui/widgets/glass_dialog.hpp"
 #include "ui/widgets/icons.hpp"
@@ -11,6 +12,7 @@
 
 #include "wnk/log.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace csweb::ui {
@@ -18,8 +20,6 @@ namespace csweb::ui {
 using namespace wnk::ui;
 
 namespace {
-constexpr const char *kCat = "csweb";
-
 // Rows are rebuilt whenever a plugin changes; focus goes back to the row it was on, found by the
 // suffix every focusable view of a row shares (".<internal name>").
 View *find_by_suffix(View &root, const std::string &suffix) {
@@ -95,6 +95,8 @@ void ExtensionsScreen::on_show(Ui &ui) {
 }
 
 void ExtensionsScreen::rebuild() {
+    Ui *ui = this->ui();
+    const std::string held = ui && ui->focused() && list_->is_ancestor_of(ui->focused()) ? ui->focused()->name : std::string();
     list_->clear_children();
     const auto &repos = s_.plugins->repositories();
     const auto &installed = s_.plugins->installed();
@@ -117,6 +119,22 @@ void ExtensionsScreen::rebuild() {
         row.buttons->add<PillButton>("", "trash", PillButton::Style::Glass, [this, repo](Ui &ui) { confirm_remove(ui, repo); }, 80)
             .accessible_label = "Remove repository";
     }
+    // Every installed plugin with its settings, without looking for it in its repository.
+    if (!installed.empty()) {
+        list_->add<Label>("Installed plugins").set_bold(true).set_font_size(theme::kHeadline).set_padding({0, 16, 0, 0});
+        std::vector<const plugins::InstalledPlugin *> by_name;
+        for (const auto &p : installed) by_name.push_back(&p);
+        std::stable_sort(by_name.begin(), by_name.end(), [](const auto *a, const auto *b) { return a->name < b->name; });
+        for (const auto *p : by_name) {
+            const std::string language = settings::language_name(p->language);
+            std::string detail = "v" + std::to_string(p->version);
+            if (!p->language.empty()) detail += "  ·  " + (language.empty() ? p->language : language);
+            for (const auto &t : p->tv_types) detail += "  ·  " + t;
+            auto row = item_row(*list_, p->name.empty() ? p->internal_name : p->name, detail, 1);
+            const plugins::InstalledPlugin mine = *p;
+            add_plugin_buttons(*row.buttons, s_, *this, life_.weak(), mine, "extensions.plugin." + p->id);
+        }
+    }
     // Plugins whose repository is gone (or that failed to load) stay visible here.
     std::vector<const plugins::InstalledPlugin *> failed;
     for (const auto &p : installed) {
@@ -128,6 +146,9 @@ void ExtensionsScreen::rebuild() {
         for (const auto *p : failed) {
             item_row(*list_, p->name, s_.plugins->load_errors().at(p->id));
         }
+    }
+    if (!held.empty()) {
+        if (View *v = find_by_suffix(*list_, held)) ui->focus(v);
     }
 }
 
@@ -285,13 +306,6 @@ void RepositoryScreen::rebuild() {
             }, 80).name = "plugin.update." + sp.internal_name;
         }
         const plugins::InstalledPlugin mine = *ip;
-        // As CloudStream: a settings button only for a plugin that has settings (set openSettings).
-        if (s_.plugins->has_settings(mine.id)) {
-            auto &settings = row.buttons->add<PillButton>("", "settings", PillButton::Style::Glass,
-                                                          [this, mine](Ui &ui) { open_settings(ui, mine); }, 80);
-            settings.accessible_label = "Plugin settings";
-            settings.name = "plugin.settings." + sp.internal_name;
-        }
         auto &remove = row.buttons->add<PillButton>("", "trash", PillButton::Style::Glass, [this, mine, finish](Ui &) {
             busy_ = mine.internal_name;
             s_.plugins->uninstall(mine.id, finish("Removed"));
@@ -299,6 +313,9 @@ void RepositoryScreen::rebuild() {
         }, 80);
         remove.accessible_label = "Remove plugin";
         remove.name = "plugin.remove." + sp.internal_name;
+        // Last, in line with the other rows' Install: Up and Down come out on Settings, not on the trash.
+        add_plugin_buttons(*row.buttons, s_, *this, life_.weak(), mine, "plugin.settings." + sp.internal_name, plugin.description,
+                           plugin.authors);
     }
     if (busy_.empty() && !after_install_.empty()) {
         // Only when the focus waited on the plugin's row, and it is installed (not when that failed).
@@ -308,45 +325,11 @@ void RepositoryScreen::rebuild() {
         }
     }
     if (ui && !focus_suffix.empty()) {
-        if (View *v = find_by_suffix(*list_, focus_suffix)) ui->focus(v);
+        // Settings before the info button in front of it.
+        View *v = find_by_suffix(*list_, "plugin.settings" + focus_suffix);
+        if (v == nullptr) v = find_by_suffix(*list_, focus_suffix);
+        if (v != nullptr) ui->focus(v);
     }
-}
-
-void RepositoryScreen::open_settings(Ui &ui, const plugins::InstalledPlugin &p) {
-    // Plugin.openSettings runs in the runtime; its dialogs reach PluginDialogHost. When it ends the
-    // plugin is loaded again so what it saved takes effect.
-    auto opened = std::make_shared<bool>(false);
-    auto none = std::make_shared<bool>(false);  // the plugin has no settings (openSettings is null)
-    const std::string id = p.id;
-    s_.runtime->request({{"op", "settings"}, {"plugin", s_.plugins->plugin_path(p.id)}},
-                        [opened, none](const nlohmann::json &e) {
-                            const std::string ev = e.value("event", "");
-                            if (ev == "dialog") *opened = true;
-                            if (ev == "settings" && e.value("available", false)) *opened = true;
-                            if (ev == "unsupported" && e.value("stage", "") == "settings" &&
-                                e.value("api", "").find("has no settings") != std::string::npos) {
-                                *none = true;
-                            }
-                        },
-                        core::guarded(life_.weak(), [this, opened, none, id](bool ok, const std::string &error) {
-                            Ui *u = this->ui();
-                            WNK_LOGI(kCat, "plugin settings ended: %s%s", ok ? "ok" : "failed: ",
-                                     ok ? "" : *none ? "no settings" : error.c_str());
-                            if (!ok && plugins::settings_need_activity(error)) {
-                                WNK_LOGW(kCat, "plugin settings: unsupported (needs an Android Activity/fragment)");
-                            }
-                            if (*none) {
-                                if (u) u->toast("This plugin has no settings.");
-                                return;
-                            }
-                            if (!ok && u) u->toast(plugins::settings_failure_message(error), 5000);
-                            else if (!*opened && u) u->toast("This plugin has no settings.");
-                            if (*opened) {
-                                s_.plugins->reload(id);
-                                s_.plugin_data->save(s_.ctx->pool());
-                            }
-                        }));
-    ui.toast("Opening settings…", 1200);
 }
 
 }  // namespace csweb::ui

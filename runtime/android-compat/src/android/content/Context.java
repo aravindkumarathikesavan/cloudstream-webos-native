@@ -61,7 +61,10 @@ public abstract class Context {
         }
         // "Restart the app" after a plugin saved its settings: the native app loads the plugin again
         // when the settings close (extensions_screen.cpp), so the restart has already been arranged.
-        if (intent != null && intent.isRestartTask()) return;
+        if (intent != null && intent.isRestartTask()) {
+            org.csweb.compat.ui.UiHost.restart();
+            return;
+        }
         throw org.csweb.compat.Unsupported.of("Context.startActivity");
     }
 

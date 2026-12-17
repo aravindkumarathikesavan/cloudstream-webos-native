@@ -42,6 +42,7 @@ constexpr float kBannerH = 676;   // the featured title, edge to edge at the top
 constexpr float kArtH = 800;      // its artwork, fading out under the first row
 constexpr float kHeroFoot = 36;   // under the hero's buttons
 constexpr float kArtWait = 1.5f;       // for TMDB to answer before the source's own artwork shows
+constexpr size_t kSeeAllFrom = 7;      // titles: fewer are all in sight
 constexpr float kSlowSeconds = 10;     // after this a loading source says so and offers another
 constexpr float kHeroWaitSeconds = 8;  // a featured title's details, once there are rows
 
@@ -197,6 +198,17 @@ HomeScreen::HomeScreen(app::Services &s) : MenuScreen("Home"), s_(s) {
                                                [this](Ui &ui) { open_provider_picker(ui); }, 76);
     provider_button_->set_max_width(420);  // clear of the hero's poster, clock included
     provider_button_->name = "home.provider";
+
+    // Top left, as Android's Home: searches only the source shown (home_search, queryTextSubmit).
+    auto &left = add<wnk::ui::Row>(0);
+    left.set_align(Align::Start, Align::Start);
+    left.set_padding({theme::kContentX - kRowLead, 30, 0, 0});
+    search_corner_ = &left.add<wnk::ui::Row>(0);
+    search_button_ = &search_corner_->add<PillButton>("Search", "search", PillButton::Style::Ghost,
+                                                      [this](Ui &ui) { s_.router->open_source_search(ui, search_for_); }, 76);
+    search_button_->set_max_width(620);
+    search_button_->name = "home.search";
+    search_button_->set_visible(false);
 
     add_menu(*s_.router, SideMenu::Item::Home);
     show_loading();
@@ -596,19 +608,48 @@ bool HomeScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
     if (e.phase != wnk::input::Phase::Release && first != nullptr) {
         // The source button stands in the far corner: from the hero's buttons Up, or Right past the last.
         const bool at_last = ui.is_focused(last), at_hero = at_last || ui.is_focused(first);
+        if (e.action == Action::Up && at_hero && !search_for_.empty()) {
+            scroll_->scroll_to(0);
+            search_button_->set_visible(true);
+            ui.focus(search_button_);  // it stands over them
+            return true;
+        }
         if ((e.action == Action::Up && at_hero) || (e.action == Action::Right && at_last)) {
             focus_source(ui);
+            return true;
+        }
+        if (e.action == Action::Right && ui.is_focused(search_button_)) {
+            ui.focus(provider_button_);
+            return true;
+        }
+        if (e.action == Action::Left && ui.is_focused(provider_button_) && !search_for_.empty()) {
+            scroll_->scroll_to(0);
+            search_button_->set_visible(true);
+            ui.focus(search_button_);
             return true;
         }
         // Down to the titles, not to "Clear history", which is nearer (Up from the row reaches it).
         if (e.action == Action::Down && resume_rail_->visible() && at_hero) return ui.focus_within(resume_rail_);
         const bool at_top = scroll_->scroll_offset().y < 1;
+        if (at_top && ui.is_focused(search_button_) && e.action == Action::Down) {
+            ui.focus(first);
+            return true;
+        }
         if (at_top && ui.is_focused(provider_button_) && (e.action == Action::Down || e.action == Action::Left)) {
             ui.focus(last);
             return true;
         }
+        // Up from a row's titles reaches its "See all" (homepage_parent_tv's nextFocusUp); Down passes it by.
+        for (const auto &r : rows_) {
+            if (e.action == Action::Up && r->more->visible() && ui.has_focus_within(r->rail)) {
+                ui.focus(r->more);
+                return true;
+            }
+            if (e.action == Action::Down && !ui.is_focused(r->more)) r->more->set_focusable(false);  // back in update()
+        }
         // It is in sight from every row: an arrow among the rows must not end on it. Back in update().
         if (!ui.is_focused(provider_button_)) provider_button_->set_focusable(false);
+        if (!ui.is_focused(search_button_)) search_button_->set_focusable(false);
     }
     return MenuScreen::on_action(ui, e);
 }
@@ -616,11 +657,24 @@ bool HomeScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
 void HomeScreen::update(Ui &ui, float dt) {
     MenuScreen::update(ui, dt);
     provider_button_->set_focusable(true);
+    search_button_->set_focusable(true);
+    const std::string searchable = s_.plugins->provider(provider_) != nullptr ? provider_ : std::string();
+    if (searchable != search_for_) {
+        search_for_ = searchable;
+        if (searchable.empty() && ui.is_focused(search_button_)) ui.focus(provider_button_);
+        search_button_->set_text("Search " + searchable + "…");
+    }
+    for (const auto &r : rows_) r->more->set_focusable(true);
     if (art_wait_ > 0 && (art_wait_ -= dt) <= 0) art_->set_art(art_own_, art_poster_);
     // Nothing behind it over the artwork; a dark shape once rows pass under it.
     wnk::render::Color back = theme::kGlass;
     back.a *= std::clamp(scroll_->scroll_offset().y / 160, 0.0f, 1.0f);
     corner_->set_background(back, 38);
+    // The search goes with the header, as on Android: over the rows it would cover their titles.
+    const float off = scroll_->scroll_offset().y;
+    const bool held = ui.is_focused(search_button_);
+    search_corner_->set_opacity(held ? 1.0f : std::clamp(1 - off / 80, 0.0f, 1.0f));
+    search_button_->set_visible(!search_for_.empty() && (held || off < 80));
     if (!used_ && ui.is_focused(provider_button_) && hero_buttons().first != nullptr) focus_start(ui);
     if (hero_->visible()) {
         hero_in_ = std::min(1.0f, hero_in_ + dt * 4);
@@ -665,10 +719,17 @@ HomeScreen::Row &HomeScreen::row_for(const std::string &name, bool horizontal) {
     auto row = std::make_unique<Row>();
     row->name = name;
     row->horizontal = horizontal;
-    row->title = &row_title(*rows_box_, name.empty() ? rows_source() : name);
+    auto &head = rows_box_->add<wnk::ui::Row>(16);
+    row_title(head, name.empty() ? rows_source() : name).set_align(Align::Start, Align::Center);
+    row->title = &head;
     const wnk::Size cell = horizontal ? kStillCell : kPosterCell;
     row->rail = &add_card_row(*rows_box_, cell);
     Row *raw = row.get();
+    row->more = &head.add<PillButton>("See all", "chevron-right", PillButton::Style::Ghost, [this, raw](Ui &ui) {
+        s_.router->open_section(ui, {rows_source(), raw->name, raw->section, raw->horizontal, raw->has_next, raw->items});
+    }, 56);
+    row->more->name = "home.more." + name;
+    row->more->set_visible(false);
     row->rail->on_activate = [this, raw](Ui &ui, size_t i) {
         if (i < raw->items.size()) s_.router->open_details(ui, rows_source(), raw->items[i]);
     };
@@ -678,6 +739,8 @@ HomeScreen::Row &HomeScreen::row_for(const std::string &name, bool horizontal) {
 
 void HomeScreen::rebuild_row(Row &row) {
     Row *raw = &row;
+    // Last time's rows do not say which section of the source they were.
+    row.more->set_visible(!row.kept && (row.has_next || row.items.size() >= kSeeAllFrom));
     row.rail->set_items(row.items.size(), [raw](Ui &, size_t i) {
         const auto &it = raw->items[i];
         return std::make_unique<PosterCard>(it.name, it.poster_url, it.year > 0 ? std::to_string(it.year) : std::string(),
@@ -691,13 +754,13 @@ void HomeScreen::request_section(Ui &, int index) {
     // a row of its own (a "section" event starts each).
     struct List {
         std::string name;
-        bool horizontal = false;
+        bool horizontal = false, has_next = false;
         std::vector<runtime::SearchResult> items;
     };
     auto acc = std::make_shared<std::vector<List>>();
     auto empty = std::make_shared<bool>(false);  // the provider answered with nothing ("empty", "unsupported")
     const runtime::Provider *p = s_.plugins->provider(provider);
-    nlohmann::json req = {{"op", "mainpage"}, {"provider", provider}, {"section", index}, {"page", 1}, {"limit", 60}};
+    nlohmann::json req = {{"op", "mainpage"}, {"provider", provider}, {"section", index}, {"page", 1}, {"limit", app::Section::kHomeLimit}};
     if (p && p->main_page_timeout_ms > 0) req["timeout"] = (p->main_page_timeout_ms + 999) / 1000;
     auto id = std::make_shared<runtime::RuntimeClient::RequestId>(0);
     *id = s_.runtime->request(
@@ -712,6 +775,7 @@ void HomeScreen::request_section(Ui &, int index) {
                 List l;
                 l.name = e.value("name", "");
                 l.horizontal = e.contains("horizontal") && e["horizontal"].is_boolean() && e["horizontal"].get<bool>();
+                l.has_next = e.contains("hasNext") && e["hasNext"].is_boolean() && e["hasNext"].get<bool>();
                 acc->push_back(std::move(l));
             } else if (ev == "result") {
                 if (acc->empty()) acc->emplace_back();
@@ -748,7 +812,11 @@ void HomeScreen::request_section(Ui &, int index) {
                     row.items.clear();
                     row.kept = false;
                 }
-                if (row.items.empty()) row.order = index * 1000 + static_cast<int>(&l - acc->data());
+                if (row.items.empty()) {
+                    row.order = index * 1000 + static_cast<int>(&l - acc->data());
+                    row.section = index;
+                    row.has_next = l.has_next;
+                }
                 for (auto &it : l.items) row.items.push_back(std::move(it));
                 rebuild_row(row);
                 if (!selected.empty()) {
@@ -1010,7 +1078,7 @@ void HomeScreen::open_provider_picker(Ui &ui) {
     auto current = std::make_shared<View *>(nullptr);
     std::weak_ptr<std::function<void(const std::set<std::string> &)>> again = fill;  // its own rows hold it
     auto jump = std::make_shared<std::map<char, View *>>();  // a letter: its first source not pinned
-    *fill = [this, list, letters, &scroll, jump, valid, choose, current, again](const std::set<std::string> &types) {
+    *fill = [this, list, letters, &scroll, &chips, jump, valid, choose, current, again](const std::set<std::string> &types) {
         list->clear_children();
         letters->clear_children();
         jump->clear();
@@ -1060,6 +1128,37 @@ void HomeScreen::open_provider_picker(Ui &ui) {
             }
         }
         if (providers.empty()) list->add<Label>("No sources of these types.").set_color(theme::kTextSecondary).set_padding({30, 12, 0, 12});
+        // Sources the chips leave out, a plugin's live channels as a rule: the chip for them may be out of view.
+        const auto hidden = settings::hidden_home_sources(valid, types, pinned);
+        if (hidden.count == 0) return;
+        std::set<std::string> all = types;
+        all.insert(hidden.types.begin(), hidden.types.end());
+        auto &more = list->add<PillButton>("Show " + std::to_string(hidden.count) + (hidden.count == 1 ? " more source" : " more sources"), "plus",
+                                           PillButton::Style::Glass, [this, list, &chips, valid, all, again](Ui &ui) {
+            const auto fill_again = again.lock();
+            if (!fill_again) return;
+            // This button is made again with the rows; what is needed after is copied first.
+            Ui &u = ui;
+            View *rows = list;
+            TypeChips *at = &chips;
+            const auto sources = valid;
+            const auto wanted = all;
+            std::set<std::string> before;
+            for (const auto &r : rows->children()) {
+                for (const auto &c : r->children()) before.insert(c->name);
+            }
+            settings::put_set(*s_.settings, settings::kHomeTypes, wanted);
+            (*fill_again)(wanted);
+            at->set(sources, wanted);
+            for (const auto &r : rows->children()) {  // to the first of the added ones
+                if (!r->children().empty() && before.count(r->children().front()->name) == 0) {
+                    u.focus(r->children().front().get());
+                    return;
+                }
+            }
+            u.focus_within(rows);
+        }, PinButton::kHeight);
+        more.name = "sources.more";
     };
     const auto types = settings::get_set(*s_.settings, settings::kHomeTypes, settings::default_chip_types());
     chips.set(valid, types);

@@ -293,6 +293,7 @@ void DetailsScreen::load(Ui &) {
         status_->set_visible(true);
         return;
     }
+    page_check_.clear();
     auto details = std::make_shared<runtime::Details>();
     auto episodes = std::make_shared<std::vector<runtime::Episode>>();
     auto got = std::make_shared<bool>(false);
@@ -306,6 +307,7 @@ void DetailsScreen::load(Ui &) {
             } else if (ev == "episode") {
                 episodes->push_back(runtime::parse_episode(e));
             } else if (ev == "site_check") {
+                page_check_ = runtime::site_check_reason(e);
                 status_->set_text(runtime::site_check_text(e, "You can wait, or go back."));
                 status_->set_visible(true);
                 loading_->set_text("Still trying…");
@@ -744,6 +746,7 @@ void DetailsScreen::play(Ui &ui, const runtime::Episode *ep, int link) {
         ui.toast("Nothing to play for this item.");
         return;
     }
+    t.site_check = page_check_;
     from_play_ = from_play_ || ui.is_focused(play_) || ui.is_focused(resume_);
     s_.router->open_sources(ui, t);
 }

@@ -16,3 +16,7 @@ __pycache__/
 *.pyc
 *.dex
 /runtime/dist/
+
+# Packages: attached to GitHub releases, not committed
+/dist/
+.DS_Store

@@ -196,6 +196,8 @@ public final class CompatTest {
         @Override public void toast(CharSequence text, int duration) { toasts.add(text + "/" + duration); }
         final java.util.List<String> urls = new java.util.ArrayList<>();
         @Override public void openUrl(String url) { urls.add(url); }
+        int restarts;
+        @Override public void restartRequested() { restarts++; }
     }
 
     @SuppressWarnings("unchecked")
@@ -606,7 +608,18 @@ public final class CompatTest {
         answer.put("click", kids.get(1).get("key"));
         org.csweb.compat.ui.DialogProtocol.answer(d, answer);
         eq("app's click reaches it", 2, clicks[0]);
+        // What settings screens do to their window (AllForU's JioTV, NextGenTV): accepted, changes nothing.
+        d.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
+        d.getWindow().setLayout(-1, -2);
+        eq("window is not null", true, d.getWindow() != null);
         d.dismiss();
+
+        android.widget.ScrollView scroll = new android.widget.ScrollView(ctx);
+        scroll.addView(new android.widget.CheckBox(ctx));
+        android.app.AlertDialog scrolled = new android.app.AlertDialog.Builder(ctx).setView(scroll).create();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> sv = (Map<String, Object>) org.csweb.compat.ui.DialogProtocol.describe(scrolled).get("view");
+        eq("scrolling part is marked", true, sv.get("scroll"));
 
         final Boolean[] cleared = {null};
         android.webkit.CookieManager.getInstance().removeAllCookies(ok -> cleared[0] = ok);
@@ -616,6 +629,10 @@ public final class CompatTest {
         android.content.Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
         android.content.Intent restart = android.content.Intent.makeRestartActivityTask(launch == null ? null : launch.getComponent());
         eq("restart intent", true, restart.isRestartTask());
+        TestUi restarted = new TestUi();
+        org.csweb.compat.ui.UiHost.install(restarted);
+        ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
+        eq("looking for the launcher is a restart", 1, restarted.restarts);
         ctx.startActivity(restart);  // done: the app loads the plugin again when its settings close
         boolean threw = false;
         try {

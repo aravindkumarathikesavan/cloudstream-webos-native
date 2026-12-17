@@ -26,6 +26,7 @@
 
 namespace csweb::ui {
 
+class PillButton;
 class TypeChips;
 
 class SearchScreen : public MenuScreen {
@@ -38,6 +39,8 @@ class SearchScreen : public MenuScreen {
     bool on_back(wnk::ui::Ui &ui) override;
     // A query from outside (a cloudstreamsearch:// link): typed into the field and searched.
     void start_query(wnk::ui::Ui &ui, const std::string &query);
+    // From Home: only this source is asked, with the keyboard open.
+    void start_in_source(wnk::ui::Ui &ui, const std::string &provider);
 
  private:
     struct Group {
@@ -56,6 +59,7 @@ class SearchScreen : public MenuScreen {
     void update_status();
     void cancel();
     void refresh_chips();
+    void choose_source(wnk::ui::Ui &ui);  // every source, or only one
 
     app::Services &s_;
     wnk::ui::TextField *field_ = nullptr;
@@ -74,6 +78,8 @@ class SearchScreen : public MenuScreen {
     std::map<runtime::RuntimeClient::RequestId, std::string> running_;
     std::vector<std::pair<std::string, std::string>> failed_;  // provider, reason
     std::string query_;
+    std::string source_;                 // the only source to ask; "" for all
+    PillButton *source_button_ = nullptr;
     bool shown_ = false;
 
     // Suggestions: asked kSuggestDebounceMs after the last keystroke, for the text typed then.

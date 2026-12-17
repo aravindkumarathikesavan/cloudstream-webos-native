@@ -9,6 +9,7 @@
 #include "ui/screens/profiles_screen.hpp"
 #include "ui/screens/provider_test_screen.hpp"
 #include "ui/screens/search_screen.hpp"
+#include "ui/screens/section_screen.hpp"
 #include "ui/screens/settings_screen.hpp"
 
 namespace csweb::app {
@@ -48,8 +49,18 @@ void Router::open_search(wnk::ui::Ui &ui, const std::string &query) {
     screen.start_query(ui, query);
 }
 
+void Router::open_source_search(wnk::ui::Ui &ui, const std::string &provider) {
+    drop_to_root(ui);
+    auto &screen = static_cast<ui::SearchScreen &>(nav_.push(ui, std::make_unique<ui::SearchScreen>(s_)));
+    screen.start_in_source(ui, provider);
+}
+
 void Router::open_details(wnk::ui::Ui &ui, const std::string &provider, const runtime::SearchResult &item, bool resume) {
     nav_.push(ui, std::make_unique<ui::DetailsScreen>(s_, provider.empty() ? item.api_name : provider, item, resume));
+}
+
+void Router::open_section(wnk::ui::Ui &ui, Section section) {
+    nav_.push(ui, std::make_unique<ui::SectionScreen>(s_, std::move(section)));
 }
 
 void Router::open_sources(wnk::ui::Ui &ui, const PlayTarget &target) {

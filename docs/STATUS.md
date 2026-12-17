@@ -123,6 +123,45 @@ a timeline.
   (31 for a 1968 film, 6 for an episode). Not available: its source that needs a WebView, and its settings, which are
   drawn with Jetpack Compose. Compat tests 255. Not yet on the TV.
 
+## Resize, track names, plugin panel, See all, search in one source (2026-12-17)
+Not yet on a TV, and no real provider was run. Packaged as 0.11.1 (check-package passes). Seen in the app's host build (Linux
+arm64, Xvfb) with the arm64 runtime and a throwaway variant of the conformance fixture: the plugin panel and the plugin's own
+settings, See all over three pages, search in one source, full source names, the Subtitles and Tracks names, and the Resize
+button's three labels. The host draws no video, so the picture's shape in each mode is unseen. ctest 149/150: the kit's
+tools.packaging fails (FwCheckTests.test_missing_symbol_version_fails), probably because this host is arm64; not confirmed.
+- Player: a Resize button, as CloudStream's (Fit to screen, Stretch, Zoom; `resize_mode`, kept per profile). The picture was
+  always given the whole screen; Fit now gives it its own shape. 720x576 and the like still fill the screen: the kit does
+  not report the pixels' shape. Zoom relies on the Starfish backend's crop; NDL (the fallback) is not known to crop.
+- Tracks: audio is named by language, channels and codec ("Hindi · 5.1 · Dolby Digital Plus"); the file's title is the second
+  line. Subtitle tracks and files with only a code get their language's name. Malayalam, Kannada, Marathi, Gujarati, Punjabi
+  and eight more languages are known.
+- Sources: names of up to six lines, in a wider panel.
+- Extensions: every installed plugin is listed with a Settings button, also in its repository. It opens a panel with version,
+  language, types, sources and state, the plugin's own settings when it has some, and Load again. Settings
+  drawn as other Android screens (fragments, Jetpack Compose) are still unsupported.
+- Home: Up from a row reaches "See all": the section as a grid that loads the source's next pages (`HomeViewModel.expand`).
+- Search: "All sources" beside Search asks one source only.
+- Home: "Search <source>…" at the top left, as Android's home_search: asks only the source shown, opens with the field ready to
+  type, and goes as the page scrolls. Seen in the host build with the same fixture; packaged as 0.11.2.
+- Sites that ask for a Cloudflare check stay unsupported; the app says so and does not try to pass it.
+- XDMovies v40 and KmMovies v6 (Faisal0786/Desi), unmodified, run in the host build (arm64 runtime, no web engine): home and
+  details load. No links: XDMovies' title page and KmMovies' link host (one.kmcloud.lol) answer with a Cloudflare check. KmMovies
+  v2 (kotlinsyd/plaviohd): its server lists no streams for the three titles asked. The player now stops its spinner 15 s after a
+  check with no link and names the check (a link that still comes plays), also when it was the title's page that was stopped.
+  XDMovies' settings need an Activity: the app says so, not that it has none. Packaged as 0.11.3. Not on the TV.
+- Plugin settings: the Settings button opens the plugin's own settings at once, as Android's gear; the panel is behind the info
+  button beside it. JioTV v52 and NextGenTV v12 (RVRBEAST76/allforu-repo), unmodified, in the host build: their checklists
+  open, "Save & Restart" saves, the plugin is loaded again instead of a restart, and the chosen catalogs are sources on Home
+  (United States: 128 sections). What was missing: `Dialog.getWindow`; greyed-out boxes made the answer fail; settings waited
+  behind other requests. Home's source list offers "Show N more sources" for those its type chips leave out (live TV).
+- Runtime: a watcher collects garbage when memory outside the Java heap grows (`NativeMemory`). Each regex match holds a native
+  copy of the text, and this ART on musl does not see it: JioTV's United States playlist took the runtime to 4.5 GB and it was
+  killed; the same save now peaks at 376 MB on this host. When the runtime stops anyway, its open dialog closes and each plugin
+  loads once (one could load twice and show as failed).
+- Many sources: rows out of view are not drawn (400 sources: 53,259 shapes a frame, now 931) and names are wrapped once. A link
+  that does not start in 20 s counts as failed and the next one is tried. Tested with a fixture of 400 links whose first two
+  servers hang. Packaged as 0.11.4. Not on the TV.
+
 ## New hero and side menu (2026-12-16)
 From the approved mockup (docs/design/redesign/home). The hero's artwork runs from edge to edge behind the menu
 and fades into the page; a poster-only title has its poster blurred over all of it and sharp at the right; wide

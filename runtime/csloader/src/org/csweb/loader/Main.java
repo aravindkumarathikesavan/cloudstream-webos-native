@@ -503,8 +503,21 @@ public final class Main {
         final java.util.Set<android.app.Dialog> reported =
                 java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<android.app.Dialog, Boolean>());
         int next = 1;
+        private String restarting;  // the settings request whose plugin asked to restart the app
+
+        /** Only from plugin code of the settings open now (a click, a Handler callback); else nothing is open. */
+        @Override public synchronized void restartRequested() {
+            String owner = REQUEST.get();
+            if (owner == null && android.os.Looper.getMainLooper().isCurrentThread()) owner = mainOwner;
+            if (owner != null && owner.equals(mainOwner)) restarting = owner;
+        }
+
+        synchronized boolean restarting(String owner) {
+            return owner != null && owner.equals(restarting);
+        }
 
         @Override public synchronized void shown(android.app.Dialog d) {
+            restarting = null;  // it asks something first (PlayFy's "Restart Required")
             if (!ids.containsKey(d)) ids.put(d, next++);
             String owner = REQUEST.get();
             // Shown later by main-thread work (a Handler callback, Dispatchers.Main) of the settings open there.
@@ -523,6 +536,9 @@ public final class Main {
         }
 
         @Override public void toast(CharSequence text, int duration) {
+            // What plugins say when they find no launcher ("restart CloudStream manually"): not needed here.
+            String owner = REQUEST.get();
+            if (restarting(owner != null ? owner : mainOwner)) return;
             emit(event("toast", "text", String.valueOf(text), "long", duration != 0));
         }
 
@@ -605,6 +621,18 @@ public final class Main {
         while (true) {
             // Looked up here first: a request without dialogs (most searches) never waits for the main looper.
             if (ui.top(owner) == null) return true;
+            if (ui.restarting(owner)) {
+                try {
+                    onMain(owner, () -> {
+                        for (android.app.Dialog d; (d = ui.top(owner)) != null; ) d.dismiss();
+                        return null;
+                    });
+                } catch (Throwable t) {
+                    error("dialog", t);
+                    return false;
+                }
+                return true;
+            }
             final Object[] top = new Object[3];  // dialog, id, description
             try {
                 onMain(owner, () -> {

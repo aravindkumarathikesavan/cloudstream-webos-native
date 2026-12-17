@@ -131,6 +131,8 @@ public final class DialogProtocol {
                 children.add(c);
             }
             m.put("children", children);
+            // What scrolls on Android: the app keeps what stands below it (Save, Cancel) in view.
+            if (v instanceof android.widget.ScrollView) m.put("scroll", true);
         } else if (v instanceof EditText) {
             EditText e = (EditText) v;
             m.put("type", "text-field");

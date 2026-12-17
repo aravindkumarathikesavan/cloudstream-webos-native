@@ -45,8 +45,11 @@ End of input acts as `shutdown`, and dialogs still waiting for an answer end wit
 
 ## Ordering and concurrency
 
-- `load`, `unload` and `shutdown` run one at a time, after every request received before them.
-- All other requests run concurrently on a pool (`--workers`, default 4), each after every
+- `shutdown` runs after every request received before it.
+- `unload` waits for the loads sent before it and for its own plugin's requests, which it cancels (at most 3 s
+  each); other plugins' requests go on.
+- `settings` has a thread of its own, so it opens at once while operations keep the pool busy.
+- Loads run in parallel. All other requests run concurrently on a pool (`--workers`, default 4), each after every
   `load`/`unload` received before it. So "load, then search" in that order always works, and searches
   across providers run in parallel.
 - Cancellation cancels the request's coroutine (CloudStream's HTTP calls are suspending) and interrupts its

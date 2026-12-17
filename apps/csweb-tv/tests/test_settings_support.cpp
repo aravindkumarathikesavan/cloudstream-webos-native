@@ -19,6 +19,8 @@ TEST("an Activity cast in openSettings is an unsupported settings screen") {
 TEST("other settings failures keep their message") {
     CHECK(!settings_need_activity("Unable to resolve host \"example.com\""));
     CHECK(!settings_need_activity("android.app.Activity"));  // named, but not a cast or null failure
+    CHECK(settings_failure_message("java.lang.NoSuchMethodError: No virtual method getWindow()Landroid/view/Window; in class "
+                                   "Landroid/app/AlertDialog;").find("Landroid") == std::string::npos);
     CHECK_EQ(settings_failure_message("timeout"), std::string("Settings: timeout"));
     CHECK_EQ(settings_failure_message(""), std::string("Settings: the plugin's settings failed"));
 }

@@ -30,33 +30,47 @@ const std::vector<LanguageData> &language_data() {
         {"ar", {"ara"}, "Arabic", "العربية"},
         {"bn", {"ben"}, "Bengali", "বাংলা"},
         {"bg", {"bul"}, "Bulgarian", "Български"},
+        {"ca", {"cat"}, "Catalan", "Català"},
         {"zh", {"zho", "chi"}, "Chinese", "中文"},
         {"hr", {"hrv"}, "Croatian", "Hrvatski"},
         {"cs", {"ces", "cze"}, "Czech", "Čeština"},
         {"da", {"dan"}, "Danish", "Dansk"},
         {"nl", {"nld", "dut"}, "Dutch", "Nederlands"},
         {"en", {"eng"}, "English", "English"},
+        {"et", {"est"}, "Estonian", "Eesti"},
+        {"fil", {"tl", "tgl"}, "Filipino", "Filipino"},
         {"fi", {"fin"}, "Finnish", "Suomi"},
         {"fr", {"fra", "fre"}, "French", "Français"},
         {"de", {"deu", "ger"}, "German", "Deutsch"},
         {"el", {"ell", "gre"}, "Greek", "Ελληνικά"},
+        {"gu", {"guj"}, "Gujarati", "ગુજરાતી"},
         {"he", {"heb"}, "Hebrew", "עברית"},
         {"hi", {"hin"}, "Hindi", "हिन्दी"},
         {"hu", {"hun"}, "Hungarian", "Magyar"},
+        {"is", {"isl", "ice"}, "Icelandic", "Íslenska"},
         {"id", {"ind"}, "Indonesian", "Bahasa Indonesia"},
         {"it", {"ita"}, "Italian", "Italiano"},
         {"ja", {"jpn"}, "Japanese", "日本語"},
+        {"kn", {"kan"}, "Kannada", "ಕನ್ನಡ"},
         {"ko", {"kor"}, "Korean", "한국어"},
+        {"lv", {"lav"}, "Latvian", "Latviešu"},
+        {"lt", {"lit"}, "Lithuanian", "Lietuvių"},
         {"ms", {"msa", "may"}, "Malay", "Bahasa Melayu"},
+        {"ml", {"mal"}, "Malayalam", "മലയാളം"},
+        {"mr", {"mar"}, "Marathi", "मराठी"},
         {"ne", {"nep"}, "Nepali", "नेपाली"},
         {"no", {"nor", "nob"}, "Norwegian", "Norsk"},
         {"fa", {"fas", "per"}, "Persian", "فارسی"},
         {"pl", {"pol"}, "Polish", "Polski"},
         {"pt", {"por"}, "Portuguese", "Português"},
         {"pt-BR", {"pob", "pb"}, "Portuguese (Brazil)", "Português (Brasil)"},
+        {"pa", {"pan"}, "Punjabi", "ਪੰਜਾਬੀ"},
         {"ro", {"ron", "rum"}, "Romanian", "Română"},
         {"ru", {"rus"}, "Russian", "Русский"},
         {"sr", {"srp"}, "Serbian", "Српски"},
+        {"si", {"sin"}, "Sinhala", "සිංහල"},
+        {"sk", {"slk", "slo"}, "Slovak", "Slovenčina"},
+        {"sl", {"slv"}, "Slovenian", "Slovenščina"},
         {"es", {"spa"}, "Spanish", "Español"},
         {"sv", {"swe"}, "Swedish", "Svenska"},
         {"ta", {"tam"}, "Tamil", "தமிழ்"},
@@ -251,6 +265,22 @@ std::vector<runtime::Provider> home_providers(const std::vector<runtime::Provide
     return out;
 }
 
+HiddenSources hidden_home_sources(const std::vector<runtime::Provider> &valid, const std::set<std::string> &chosen_types,
+                                  const std::vector<std::string> &pinned) {
+    std::set<std::string> shown;
+    for (const auto &p : home_providers(valid, chosen_types, pinned)) shown.insert(p.name);
+    HiddenSources hidden;
+    for (const auto &p : valid) {
+        if (!p.has_main_page || shown.count(p.name) != 0) continue;
+        std::set<std::string> types(p.types.begin(), p.types.end());
+        types.erase("NSFW");
+        if (types.empty()) continue;
+        ++hidden.count;
+        hidden.types.insert(types.begin(), types.end());
+    }
+    return hidden;
+}
+
 std::vector<std::string> pinned_providers(const SettingsStore &s) {
     std::vector<std::string> out;
     const nlohmann::json j = s.get(kPinnedProviders);
@@ -339,6 +369,15 @@ std::string subtitle_language(const SettingsStore &s) { return s.get_string(kSub
 bool subtitle_matches(const std::string &lang_field, const std::string &tag) {
     if (tag.empty()) return false;
     return tag_of(lang_field) == tag;
+}
+
+std::string language_name(const std::string &field) {
+    const std::string tag = tag_of(field);
+    if (tag.empty()) return {};
+    for (const auto &l : language_data()) {
+        if (tag == l.tag) return l.name;
+    }
+    return {};
 }
 
 }  // namespace csweb::settings

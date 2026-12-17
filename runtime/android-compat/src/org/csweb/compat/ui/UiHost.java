@@ -28,6 +28,18 @@ public abstract class UiHost {
 
     public abstract void toast(CharSequence text, int duration);
 
+    /**
+     * A plugin asked to restart the app, which is how plugins apply saved settings. The app loads the plugin
+     * again when its settings close, so a host closes them; without any open there is nothing to do.
+     */
+    public void restartRequested() {}
+
+    /** For android.* classes, which run without a host too. */
+    public static void restart() {
+        UiHost h = current;
+        if (h != null) h.restartRequested();
+    }
+
     /** A plugin asked to open a web page (Context.startActivity with ACTION_VIEW of an http(s) link). */
     public void openUrl(String url) {
         throw Unsupported.of("Context.startActivity (this UI host cannot show links)");

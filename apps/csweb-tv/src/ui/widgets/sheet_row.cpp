@@ -2,6 +2,7 @@
 #include "ui/widgets/sheet_row.hpp"
 
 #include "ui/widgets/icons.hpp"
+#include "ui/widgets/in_view.hpp"
 
 #include "wnk/ui/ui.hpp"
 
@@ -15,11 +16,12 @@ namespace {
 constexpr float kPadX = 32, kRadius = 30, kIcon = 40, kGrow = 5, kBox = 44;
 constexpr float kTitle = 34, kDetail = 30, kTag = 28;
 
-// `text` in one line of at most `room`, ending in an ellipsis when longer.
-std::string one_line(wnk::render::Renderer &r, const wnk::render::TextStyle &s, const std::string &text, float room) {
-    if (r.measure_text(s, text) <= room + 0.5f) return text;
-    const auto lines = Label::wrap(r, s, text, std::max(room, 0.0f), 1);
-    return lines.empty() ? std::string() : lines.front();
+constexpr float kMargin = 16;  // above and below text of several lines
+
+// `text` in at most `max` lines of `room`, the last ending in an ellipsis when there is more.
+std::vector<std::string> in_lines(wnk::render::Renderer &r, const wnk::render::TextStyle &s, const std::string &text, float room, int max) {
+    if (r.measure_text(s, text) <= room + 0.5f) return {text};
+    return Label::wrap(r, s, text, std::max(room, 0.0f), max);
 }
 }  // namespace
 
@@ -53,12 +55,21 @@ SheetRow &SheetRow::set_icon(const std::string &name) {
         dark_ = &add<IconView>(icon_url(name, true));
         dark_->set_visible(false);
     }
+    lines_.width = -1;
     invalidate();
     return *this;
 }
 
 SheetRow &SheetRow::add_tag(std::string text) {
     tags_.push_back(std::move(text));
+    lines_.width = -1;
+    return *this;
+}
+
+SheetRow &SheetRow::set_max_lines(int n) {
+    max_lines_ = std::max(1, n);
+    lines_.width = -1;
+    invalidate();
     return *this;
 }
 
@@ -73,7 +84,32 @@ std::string SheetRow::accessible_text() const {
     return box_ ? t + (checked_ ? ", on" : ", off") : t;
 }
 
-wnk::Size SheetRow::measure_content(Ui &, wnk::Size available) { return {available.w, detail_.empty() ? 92.0f : 116.0f}; }
+float SheetRow::text_room(Ui &ui, float width) const {
+    const wnk::render::TextStyle tag{ui.theme().bold, kTag, theme::kOnAccent};
+    float room = width - kPadX * 2 - 8 - (light_ != nullptr ? kIcon + 18 : 0);
+    for (const std::string &t : tags_) room -= ui.renderer().measure_text(tag, t) + 28 + 10;
+    return room;
+}
+
+wnk::Size SheetRow::measure_content(Ui &ui, wnk::Size available) {
+    const float usual = detail_.empty() ? 92.0f : 116.0f;
+    if (max_lines_ == 1) return {available.w, usual};
+    return {available.w, std::max(usual, lines(ui, available.w).height + kMargin * 2)};
+}
+
+const SheetRow::Lines &SheetRow::lines(Ui &ui, float width) const {
+    if (lines_.width == width && lines_.title == text()) return lines_;
+    auto &r = ui.renderer();
+    const wnk::render::TextStyle title{ui.theme().bold, kTitle, theme::kText}, detail{ui.theme().regular, kDetail, theme::kText};
+    lines_.width = width;
+    lines_.title = text();
+    lines_.room = text_room(ui, width);
+    lines_.names = in_lines(r, title, text(), lines_.room, max_lines_);
+    lines_.details = detail_.empty() ? std::vector<std::string>() : in_lines(r, detail, detail_, lines_.room, max_lines_);
+    lines_.height = static_cast<float>(lines_.names.size()) * r.line_height(title) +
+                    static_cast<float>(lines_.details.size()) * r.line_height(detail);
+    return lines_;
+}
 
 void SheetRow::layout_content(Ui &ui, const wnk::Rect &c) {
     if (light_ == nullptr) return;
@@ -96,6 +132,7 @@ void SheetRow::update(Ui &ui, float dt) {
 }
 
 void SheetRow::draw(Ui &ui) {
+    if (!in_view(*this)) return;
     auto &r = ui.renderer();
     const wnk::Rect f = frame();
     const bool focused = ui.is_focused(this);
@@ -115,14 +152,20 @@ void SheetRow::draw(Ui &ui) {
         r.draw_text(tag, {right - w + 14, f.y + (f.h - r.line_height(tag)) * 0.5f + r.ascent(tag)}, *it);
         right -= w + 10;
     }
-    const float x = f.x + kPadX, room = right - x - 8;
+    const float x = f.x + kPadX;
     const theme::Color ink = !enabled() ? theme::kTrack : focused ? theme::kOnFocus : theme::kText;
     const wnk::render::TextStyle title{ui.theme().bold, kTitle, ui.fade(ink)};
     const wnk::render::TextStyle detail{ui.theme().regular, kDetail, ui.fade(focused ? theme::kOnFocusMuted : theme::kTextSecondary)};
-    const float h = r.line_height(title) + (detail_.empty() ? 0 : r.line_height(detail));
-    const float y = f.y + (f.h - h) * 0.5f - (progress_ > 0 ? 4 : 0);
-    r.draw_text(title, {x, y + r.ascent(title)}, one_line(r, title, text(), room));
-    if (!detail_.empty()) r.draw_text(detail, {x, y + r.line_height(title) + r.ascent(detail)}, one_line(r, detail, detail_, room));
+    const Lines &l = lines(ui, f.w);
+    float y = f.y + (f.h - l.height) * 0.5f - (progress_ > 0 ? 4 : 0);
+    for (const std::string &line : l.names) {
+        r.draw_text(title, {x, y + r.ascent(title)}, line);
+        y += r.line_height(title);
+    }
+    for (const std::string &line : l.details) {
+        r.draw_text(detail, {x, y + r.ascent(detail)}, line);
+        y += r.line_height(detail);
+    }
     if (progress_ > 0) {
         const wnk::Rect bar{x, f.y + f.h - 13, f.w - kPadX * 2, 6};
         r.fill_rect(bar, ui.fade(theme::kTrack), 3);

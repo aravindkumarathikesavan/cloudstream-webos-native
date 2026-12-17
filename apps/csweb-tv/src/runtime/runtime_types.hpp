@@ -104,6 +104,8 @@ Subtitle parse_subtitle(const nlohmann::json &e);
 // What to show for a "site_check" event: the site wants a person's check, and the plugin is still trying;
 // `choice` says what the viewer can do.
 std::string site_check_text(const nlohmann::json &e, const std::string &choice);
+// Only what the event says ("This site asks for …"), no full stop.
+std::string site_check_reason(const nlohmann::json &e);
 // An operation's error for the viewer: the runtime's own sentences ("This site ...") as they are, anything
 // else after `before`.
 std::string error_text(const std::string &before, const std::string &error);

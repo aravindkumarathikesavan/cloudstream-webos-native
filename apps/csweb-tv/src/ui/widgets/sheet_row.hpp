@@ -24,6 +24,7 @@ class SheetRow : public wnk::ui::Button {
     bool checked() const { return checked_; }
     SheetRow &set_icon(const std::string &name);  // at the right, where the tick goes
     SheetRow &add_tag(std::string text);
+    SheetRow &set_max_lines(int n);          // long names go on over this many lines (1: cut with an ellipsis)
     SheetRow &set_progress(float p);         // 0..1 along the bottom; 0: none
     std::string accessible_text() const override;
 
@@ -34,6 +35,17 @@ class SheetRow : public wnk::ui::Button {
     void draw(wnk::ui::Ui &ui) override;
 
  private:
+    float text_room(wnk::ui::Ui &ui, float width) const;  // beside the tags and the icon
+    // The name and detail in lines. Kept: every row of a list is measured on every frame, and wrapping
+    // whole file names for a hundred sources each time made the TV miss key presses.
+    struct Lines {
+        float width = -1, room = 0, height = 0;
+        std::string title;
+        std::vector<std::string> names, details;
+    };
+    const Lines &lines(wnk::ui::Ui &ui, float width) const;
+    mutable Lines lines_;
+    int max_lines_ = 1;
     std::string detail_;
     std::vector<std::string> tags_;
     IconView *light_ = nullptr, *dark_ = nullptr;

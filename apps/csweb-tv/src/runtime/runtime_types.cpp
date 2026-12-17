@@ -255,10 +255,13 @@ std::string quality_label(int quality) {
     return std::to_string(quality) + "p";
 }
 
-std::string site_check_text(const nlohmann::json &e, const std::string &choice) {
+std::string site_check_reason(const nlohmann::json &e) {
     const auto m = e.find("message");
-    const std::string what = m != e.end() && m->is_string() ? m->get<std::string>() : "This site asks for a check the TV cannot complete";
-    return what + ". The plugin is still trying. " + choice;
+    return m != e.end() && m->is_string() ? m->get<std::string>() : "This site asks for a check the TV cannot complete";
+}
+
+std::string site_check_text(const nlohmann::json &e, const std::string &choice) {
+    return site_check_reason(e) + ". The plugin is still trying. " + choice;
 }
 
 std::string error_text(const std::string &before, const std::string &error) {

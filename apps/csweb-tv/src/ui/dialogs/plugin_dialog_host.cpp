@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <utility>
 
 namespace csweb::ui {
 
@@ -128,7 +129,54 @@ void PluginDialogHost::fill(Dialog &dlg, const json &d, int id) {
     scroll.margin = 120;
     auto &body = scroll.add<Column>(14);
     body.set_width(Dim::fill()).set_padding(Insets::all(8));
-    if (auto v = d.find("view"); v != d.end() && v->is_object()) build(body, *v, id);
+    Column *below = nullptr;  // what the plugin put under its scrolling part: stays in view, as on Android
+    heading_ = text_of(d, "title").empty();
+    if (auto v = d.find("view"); v != d.end() && v->is_object()) {
+        const auto c = v->find("children");
+        const bool column = v->value("type", "") == "column" && !bool_of(*v, "scroll", false) && c != v->end() && c->is_array();
+        const auto scrolls = [](const json &child) { return child.is_object() && bool_of(child, "scroll", false); };
+        if (column && std::any_of(c->begin(), c->end(), scrolls)) {
+            View *line = nullptr;  // short buttons share a line, so more of the list shows
+            size_t letters = 0;
+            for (const auto &child : *c) {
+                if (!child.is_object()) continue;
+                View *to = below != nullptr ? static_cast<View *>(below) : &body;
+                if (below != nullptr && child.value("type", "") == "button") {
+                    const size_t n = text_of(child, "text").size() + 6;  // and its padding
+                    if (line == nullptr || letters + n > 44) {
+                        line = &below->add<wnk::ui::Row>(12);
+                        letters = 0;
+                    }
+                    letters += n;
+                    to = line;
+                } else {
+                    line = nullptr;
+                }
+                build(*to, child, id);
+                if (below == nullptr && scrolls(child)) {
+                    below = &dlg.body().add<Column>(12);
+                    below->set_width(Dim::fill()).set_padding({8, 16, 8, 0});
+                }
+            }
+        } else {
+            build(body, *v, id);
+        }
+    }
+    heading_ = false;
+    // A long list is not walked to its end to reach Save: Right goes there.
+    static_cast<GlassDialog &>(dlg).on_key = [list = &scroll, below](Ui &ui, const wnk::input::ActionEvent &a) {
+        if (below == nullptr || a.action != wnk::input::Action::Right || a.phase == wnk::input::Phase::Release) return false;
+        if (!ui.has_focus_within(list) || dynamic_cast<TextField *>(ui.focused()) != nullptr) return false;
+        // Its last button, Save as a rule.
+        const std::function<bool(View &)> last = [&](View &v) {
+            if (!v.visible() || !v.enabled()) return false;
+            for (auto it = v.children().rbegin(); it != v.children().rend(); ++it) {
+                if (last(**it)) return true;
+            }
+            return v.focusable() && ui.focus(&v);
+        };
+        return last(*below);
+    };
     if (auto items = d.find("items"); items != d.end() && items->is_array()) {
         const std::string choice = d.value("choice", "items");
         std::vector<int> checked;
@@ -136,8 +184,8 @@ void PluginDialogHost::fill(Dialog &dlg, const json &d, int id) {
             checked.push_back(d["checkedItem"].get<int>());
         } else if (choice == "multiple" && d.contains("checkedItems") && d["checkedItems"].is_array()) {
             const auto &ci = d["checkedItems"];
-            for (size_t i = 0; i < ci.size(); i++) {
-                if (ci[i].is_boolean() && ci[i].get<bool>()) checked.push_back(static_cast<int>(i));
+            for (const auto &i : ci) {  // the indexes of the ticked ones
+                if (i.is_number_integer()) checked.push_back(i.get<int>());
             }
         }
         for (size_t i = 0; i < items->size(); i++) {
@@ -187,7 +235,8 @@ void PluginDialogHost::build(View &parent, const json &v, int dialog) {
         }
     } else if (type == "label") {
         auto &l = parent.add<Label>(text_of(v, "text"));
-        l.set_max_lines(6).set_color(theme::kTextSecondary);
+        if (std::exchange(heading_, false)) l.set_max_lines(2).set_bold(true).set_font_size(theme::kHeadline);
+        else l.set_max_lines(6).set_color(theme::kTextSecondary);
     } else if (type == "image") {
         // A bitmap the plugin made (Kartoons' login QR code): drawn up to 360 px, so a phone can scan it
         // from across the room.
@@ -217,25 +266,26 @@ void PluginDialogHost::build(View &parent, const json &v, int dialog) {
         auto touched = std::make_shared<bool>(false);
         f.set_on_change([touched](Ui &, const std::string &) { *touched = true; });
         TextField *fp = &f;
-        fields_.push_back({key, [fp] { return json(fp->text()); },
+        if (enabled) fields_.push_back({key, [fp] { return json(fp->text()); },
                            password ? std::function<bool()>([touched] { return *touched; }) : std::function<bool()>()});
     } else if (type == "checkbox") {
         auto self = std::make_shared<SheetRow *>(nullptr);
         auto &t = parent.add<SheetRow>(text_of(v, "text"), "", [self](Ui &) { (*self)->set_box(!(*self)->checked()); });
         *self = &t;
         t.set_box(bool_of(v, "checked", false));
-        t.set_width(Dim::fixed(GlassDialog::kContentWidth));
+        t.set_width(Dim::fill());
         t.set_enabled(enabled);
         t.name = view_name(key);
         SheetRow *tp = &t;
-        fields_.push_back({key, [tp] { return json(tp->checked()); }, {}});
+        // Only what can be changed is answered: the runtime refuses a value for a disabled view.
+        if (enabled) fields_.push_back({key, [tp] { return json(tp->checked()); }, {}});
     } else if ( type == "switch" || type == "toggle") {
         auto &t = parent.add<Toggle>(text_of(v, "text"), bool_of(v, "checked", false));
         t.set_width(Dim::fixed(GlassDialog::kContentWidth));
         t.set_enabled(enabled);
         t.name = view_name(key);
         Toggle *tp = &t;
-        fields_.push_back({key, [tp] { return json(tp->on()); }, {}});
+        if (enabled) fields_.push_back({key, [tp] { return json(tp->on()); }, {}});
     } else if (type == "button") {
         auto &b = parent.add<PillButton>(text_of(v, "text"), "", PillButton::Style::Glass, [this, dialog, key](Ui &) {
             answer(dialog, {{"click", key}});

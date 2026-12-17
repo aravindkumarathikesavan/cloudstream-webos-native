@@ -41,6 +41,17 @@ struct PlayTarget {
     std::vector<runtime::Subtitle> subtitles;
     bool links_complete = false;
     int link = -1;
+    std::string site_check;  // the title's page was stopped by a site's check: why there may be no links
+};
+
+// A row of a source's home page, opened in full ("See all").
+struct Section {
+    static constexpr size_t kHomeLimit = 60;  // titles Home takes for one row
+    std::string provider, name;
+    int index = 0;            // into the provider's mainPage
+    bool horizontal = false;  // wide pictures
+    bool has_next = false;
+    std::vector<runtime::SearchResult> items;  // what Home has of it
 };
 
 class Router {
@@ -51,8 +62,11 @@ class Router {
     // False when that tab is already on screen: it stays as it is.
     bool open_tab(wnk::ui::Ui &ui, Tab tab);
     void open_search(wnk::ui::Ui &ui, const std::string &query);
+    // Search in one source, ready to type (Home's search box; HomeViewModel.queryTextSubmit).
+    void open_source_search(wnk::ui::Ui &ui, const std::string &provider);
     // `resume`: play the show's resume episode once the details have loaded (Continue watching).
     void open_details(wnk::ui::Ui &ui, const std::string &provider, const runtime::SearchResult &item, bool resume = false);
+    void open_section(wnk::ui::Ui &ui, Section section);
     // The player, which loads the target's links itself (GeneratorPlayer).
     void open_sources(wnk::ui::Ui &ui, const PlayTarget &target);
     // From the player: replaces it with a player for `target` (the next episode).

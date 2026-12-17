@@ -135,6 +135,16 @@ TEST("home_providers_sorted_by_lower_case_name") {
     CHECK(home_providers(valid, {}).empty());
 }
 
+TEST("sources_the_chips_leave_out_are_counted") {
+    const std::vector<Provider> valid = {prov("Film", {"Movie"}), prov("News", {"Live"}), prov("Kids", {"Live", "Cartoon"}),
+                                         prov("Adult", {"NSFW"}), prov("SearchOnly", {"Live"}, "en", false)};
+    auto hidden = hidden_home_sources(valid, {"Movie"}, {});
+    CHECK_EQ(hidden.count, size_t(2));
+    CHECK(hidden.types == (std::set<std::string>{"Cartoon", "Live"}));
+    CHECK_EQ(hidden_home_sources(valid, {"Movie"}, {"News"}).count, size_t(1));  // a pinned one is always there
+    CHECK_EQ(hidden_home_sources(valid, {"Movie", "Live"}, {}).count, size_t(0));
+}
+
 TEST("chips_toggle_and_visibility") {
     const auto &anime = type_chips()[2];
     const auto &movies = type_chips()[0];
@@ -190,4 +200,14 @@ TEST("a_sites_check_marks_its_source_until_the_same_operation_succeeds") {
     CHECK(needs_site_check(s, "A"));
     note_site_check(s, "A", "details", false);
     CHECK(!needs_site_check(s, "A"));
+}
+
+TEST("language_names") {
+    CHECK_EQ(language_name("hi"), std::string("Hindi"));
+    CHECK_EQ(language_name("mal"), std::string("Malayalam"));
+    CHECK_EQ(language_name("kan"), std::string("Kannada"));
+    CHECK_EQ(language_name("en-GB"), std::string("English"));
+    CHECK_EQ(language_name("Tamil DD 5.1"), std::string("Tamil"));
+    CHECK_EQ(language_name("AAC"), std::string());
+    CHECK_EQ(language_name("und"), std::string());
 }

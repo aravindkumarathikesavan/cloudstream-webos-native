@@ -183,7 +183,11 @@ void Application::on_start(wnk::app::Context &ctx) {
         if (settings_) runtime::send_dns(*runtime_, settings::dns_value(*settings_));
         plugins_->on_runtime_ready();
     };
-    runtime_->on_state = [this](runtime::RuntimeClient::State) {
+    runtime_->on_state = [this](runtime::RuntimeClient::State state) {
+        if (state != runtime::RuntimeClient::State::Ready) {
+            plugins_->on_runtime_gone();
+            dialogs_->runtime_gone(services_.ctx->ui());
+        }
         services_.runtime_changed.emit();
         services_.plugins_changed.emit();  // Home shows a runtime failure
     };

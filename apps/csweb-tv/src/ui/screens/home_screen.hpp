@@ -57,7 +57,10 @@ class HomeScreen : public MenuScreen {
         bool kept = false;  // from last time: the source has not sent it yet
         int order = 0;      // the source's own order, for keeping the page
         std::vector<runtime::SearchResult> items;
-        wnk::ui::Label *title = nullptr;
+        int section = 0;        // the source's index of it
+        bool has_next = false;  // the source has more than this page
+        wnk::ui::View *title = nullptr;
+        PillButton *more = nullptr;  // "See all", beside the title
         wnk::ui::CollectionView *rail = nullptr;
     };
     struct PendingSection {
@@ -148,6 +151,9 @@ class HomeScreen : public MenuScreen {
     TopScroll *scroll_ = nullptr;
     wnk::ui::Row *corner_ = nullptr;  // clock and source button: stay while the page scrolls under them
     PillButton *provider_button_ = nullptr;
+    wnk::ui::Row *search_corner_ = nullptr;  // at the other side: stays too
+    PillButton *search_button_ = nullptr;    // searches the source shown
+    std::string search_for_;
     wnk::ui::Label *clock_ = nullptr;
     wnk::ui::Column *content_ = nullptr;
     wnk::ui::Column *hero_ = nullptr;

@@ -162,6 +162,7 @@ void RuntimeClient::handle_exit(int status) {
     const int sig = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
     WNK_LOGW(kCat, "runtime: exited (code %d, signal %d)", code, sig);
     child_.reset();
+    set_state(State::Starting);  // before the handlers: what they ask for now waits for the next start
     auto open = std::move(open_);
     open_.clear();
     for (auto &kv : open) {

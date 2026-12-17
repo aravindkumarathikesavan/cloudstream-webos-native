@@ -33,6 +33,7 @@ std::unique_ptr<SheetRow> make_link_row(const runtime::Link &l, bool failed, wnk
     if (!player::playable(l)) detail = "Not supported: " + player::unsupported_reason(l);
     else if (failed) detail = "Did not play";
     auto row = std::make_unique<SheetRow>(l.name.empty() ? l.source : l.name, detail, std::move(on_click));
+    row->set_max_lines(6);  // often a whole file name: what tells two sources apart is at its end
     for (const std::string &t : link_tags(l)) row->add_tag(t);
     return row;
 }

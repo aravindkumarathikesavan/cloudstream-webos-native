@@ -32,8 +32,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   csloader --serve 1 --data DIR [--workers N]
  *
  * Every event a request causes carries its "id"; each request ends with exactly one "done" event.
- * Ordering: load, unload and shutdown run one at a time, after every request received before them;
- * other requests run concurrently (up to --workers), after every load/unload received before them.
+ * Ordering: shutdown runs after every request received before it. Unload waits for the loads before it and
+ * for its own plugin's requests, which it cancels; other plugins' requests go on. Operations run concurrently
+ * (up to --workers), after every unload received before them. Settings have a thread of their own, so they
+ * open at once while operations keep the workers busy.
  * Dialog answers ({"op":"answer","dialog":n,...}) are routed to the request that showed the dialog.
  */
 final class Service {
@@ -42,6 +44,20 @@ final class Service {
     private static final Map<Integer, BlockingQueue<Map<String, Object>>> answerQueues = new ConcurrentHashMap<>();
     private static volatile boolean inputClosed;
     private static File data;
+
+    /** A request handed to a worker, for the unload or shutdown that waits for it. */
+    private static final class Sent {
+        final String id, plugin;  // plugin: its path, or null when not known
+        final boolean operation;  // cancelled, not waited for, when its plugin is unloaded
+        final Future<?> future;
+
+        Sent(String id, String plugin, boolean operation, Future<?> future) {
+            this.id = id;
+            this.plugin = plugin;
+            this.operation = operation;
+            this.future = future;
+        }
+    }
 
     private static final class Running {
         final AtomicBoolean finished = new AtomicBoolean();
@@ -65,9 +81,11 @@ final class Service {
         // network requests in load()) no longer holds up the others.
         ExecutorService loads = Executors.newFixedThreadPool(loadWorkers, daemon("csweb-load"));
         ScheduledExecutorService timers = Executors.newSingleThreadScheduledExecutor(daemon("csweb-timer"));
+        ExecutorService settings = Executors.newCachedThreadPool(daemon("csweb-settings"));
         Future<?> lastAdmin = null;
-        List<Future<?>> opsSinceAdmin = new ArrayList<>();    // ops and loads an unload/shutdown waits for
+        List<Sent> sent = new ArrayList<>();                  // ops and loads an unload/shutdown waits for
         List<Future<?>> loadsSinceAdmin = new ArrayList<>();  // loads an op for a missing provider waits for
+        NativeMemory.watch();
         Manifests.warmUp();  // the Jackson mapper, built while plugins load
         Main.emit(Main.event("ready", "protocol", 1));
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
@@ -134,14 +152,26 @@ final class Service {
                     if (barrier != null) waitFor(barrier);
                     execute(id, op, p, r);
                 });
-                opsSinceAdmin.add(f);
+                sent.add(new Sent(id, path(p), false, f));
                 loadsSinceAdmin.add(f);
             } else if (exclusive) {
-                List<Future<?>> before = opsSinceAdmin;
-                opsSinceAdmin = new ArrayList<>();
+                String unloading = op.equals("unload") ? path(p) : null;
+                List<Sent> before = new ArrayList<>();
+                for (Sent s : sent) {
+                    if (unloading == null || s.plugin == null || s.plugin.equals(unloading) || !s.operation) before.add(s);
+                }
                 loadsSinceAdmin = new ArrayList<>();
                 lastAdmin = admin.submit(() -> {
-                    for (Future<?> f : before) waitFor(f);
+                    for (Sent s : before) {
+                        if (unloading != null && s.operation && unloading.equals(s.plugin)) {
+                            // A plugin loaded again after its settings: nobody wants its old answers, and a
+                            // site that hangs must not hold up the reload.
+                            cancel(s.id, "cancelled");
+                            waitFor(s.future, CANCELLED_WAIT_MS);
+                        } else {
+                            waitFor(s.future);
+                        }
+                    }
                     execute(id, op, p, r);
                     if (op.equals("shutdown")) {
                         System.out.flush();
@@ -154,16 +184,35 @@ final class Service {
             } else {
                 Future<?> barrier = lastAdmin;
                 List<Future<?>> loadsBefore = new ArrayList<>(loadsSinceAdmin);
-                opsSinceAdmin.add(ops.submit(() -> {
+                String plugin = pluginOf(op, p);
+                sent.removeIf(s -> s.future.isDone());
+                sent.add(new Sent(id, plugin, !op.equals("settings"), (op.equals("settings") ? settings : ops).submit(() -> {
                     if (barrier != null) waitFor(barrier);
                     if (needsPendingLoads(op, p)) {
                         for (Future<?> f : loadsBefore) waitFor(f);
                     }
                     execute(id, op, p, r);
-                }));
+                })));
             }
             int seconds = Integer.parseInt(p.getOrDefault("timeout", op.equals("settings") ? "600" : "120"));
             timers.schedule(() -> cancel(id, "timeout"), seconds, TimeUnit.SECONDS);
+        }
+    }
+
+    private static final long CANCELLED_WAIT_MS = 3000;
+
+    private static String path(Map<String, String> p) {
+        return p.get("plugin") == null ? null : new File(p.get("plugin")).getAbsolutePath();
+    }
+
+    /** The path of the plugin an operation runs in; null when not known (yet). */
+    private static String pluginOf(String op, Map<String, String> p) {
+        if (p.get("plugin") != null) return path(p);
+        if (p.get("provider") == null) return null;
+        try {
+            return findProvider(p).getSourcePlugin();
+        } catch (RuntimeException notLoaded) {
+            return null;
         }
     }
 
@@ -371,6 +420,14 @@ final class Service {
             f.get();
         } catch (Exception e) {
             // the request reported its own failure
+        }
+    }
+
+    private static void waitFor(Future<?> f, long ms) {
+        try {
+            f.get(ms, TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            // still running after its cancel: it ends on its own thread, its events are dropped
         }
     }
 
