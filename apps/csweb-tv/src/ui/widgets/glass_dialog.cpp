@@ -101,9 +101,18 @@ void GlassDialog::layout_content(Ui &ui, const wnk::Rect &c) {
     for (const auto &v : body().children()) fills = fills || (v->visible() && v->height().kind == Dim::Fill);
     const wnk::Size room{std::min(panel.width().value, c.w - kMargin * 2), c.h - kMargin * 2};
     const Dim body_height = fills ? Dim::fill() : Dim::automatic();
-    if (body().height().kind != Dim::Auto) body().set_height(Dim::automatic());
-    const float h = natural_height(ui, room);
-    if (body().height().kind != body_height.kind) body().set_height(body_height);
+    // Switching Auto -> Fill invalidates both UI trees. Measure a plugin description
+    // once and reuse the result until the plugin replaces its content or the canvas changes.
+    float h = plugin_height_;
+    if (!instant_ || h <= 0 || room.w != plugin_room_.w || room.h != plugin_room_.h) {
+        if (body().height().kind != Dim::Auto) body().set_height(Dim::automatic());
+        h = natural_height(ui, room);
+        if (body().height().kind != body_height.kind) body().set_height(body_height);
+        if (instant_) {
+            plugin_height_ = h;
+            plugin_room_ = room;
+        }
+    }
     // A question in the middle of the screen; a list or a form down the right side.
     if (asks()) {
         panel.layout(ui, {c.x + (c.w - room.w) * 0.5f, c.y + (c.h - h) * 0.5f, room.w, h});
@@ -114,6 +123,10 @@ void GlassDialog::layout_content(Ui &ui, const wnk::Rect &c) {
 }
 
 void GlassDialog::update(Ui &ui, float dt) {
+    if (instant_) {
+        children().front()->set_opacity(1);
+        return;
+    }
     Dialog::update(ui, dt);  // fades the panel in
     View &panel = *children().front();
     if (asks()) panel.set_translation({0, 0});

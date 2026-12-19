@@ -57,7 +57,7 @@ struct Rig {
             auto a = std::make_unique<FakeSource>("adaptive", false);
             adaptive = a.get();
             return std::unique_ptr<MediaSource>(std::move(a));
-        });
+        }, [] { return std::make_unique<FakeSource>("plain", false); });
     }
 };
 
@@ -103,7 +103,16 @@ TEST("sniffing source: a VIDEO link answering with a playlist plays through the 
     CHECK_EQ(r.adaptive->interrupts, 1);
 }
 
-TEST("sniffing source: anything else keeps the file source's error") {
+TEST("sniffing source retries a failed range open when a plain GET returns Matroska") {
+    Rig r(true);
+    r.http->body = "\x1a\x45\xdf\xa3";
+    std::string err;
+    CHECK(r.src->open("https://h.example/video.mkv", &err));
+    CHECK_EQ(r.src->info().container, std::string("plain"));
+    CHECK_EQ(r.http->requests, 1);
+}
+
+TEST("sniffing source distinguishes web pages and access denials") {
     for (auto [status, type, body] : {std::tuple<long, const char *, const char *>{200, "text/html", "<html>"},
                                       {403, "application/vnd.apple.mpegurl", "#EXTM3U"}}) {
         Rig r(true);
@@ -113,7 +122,7 @@ TEST("sniffing source: anything else keeps the file source's error") {
         std::string err;
         CHECK(!r.src->open("https://h.example/v", &err));
         CHECK(!r.src->switched());
-        CHECK_EQ(err, std::string("file: Invalid data found when processing input"));
+        CHECK_EQ(err, std::string(status == 403 ? "HTTP 403" : "Server returned a web page instead of video"));
     }
     Rig local(true);  // not http(s): nothing to fetch
     std::string err;

@@ -187,7 +187,7 @@ SettingsScreen::SettingsScreen(app::Services &s) : MenuScreen("Settings"), s_(s)
                                        st->set(settings::kDns, v);
                                        runtime::send_dns(*s_.runtime, v);
                                    });
-        c.set_description("Useful for bypassing ISP blocks. Applies to plugins' requests");
+        c.set_description("Applies to plugins, images and direct video playback. None uses TV DNS.");
         c.name = "settings.dns";
     }
 

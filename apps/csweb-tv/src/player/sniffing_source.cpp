@@ -46,14 +46,29 @@ bool looks_like_manifest(const std::string &content_type, std::string_view head)
 }
 
 SniffingSource::SniffingSource(std::unique_ptr<MediaSource> file, std::shared_ptr<wnk::net::HttpTransport> http,
-                               wnk::net::Headers headers, Factory make_adaptive)
-    : file_(std::move(file)), http_(std::move(http)), headers_(std::move(headers)), make_adaptive_(std::move(make_adaptive)) {}
+                               wnk::net::Headers headers, Factory make_adaptive, Factory make_plain)
+    : file_(std::move(file)), http_(std::move(http)), headers_(std::move(headers)), make_adaptive_(std::move(make_adaptive)),
+      make_plain_(std::move(make_plain)) {}
 
 bool SniffingSource::open(const std::string &uri, std::string *error) {
     if (file_->open(uri, error)) return true;
     const bool web = uri.rfind("http://", 0) == 0 || uri.rfind("https://", 0) == 0;
-    if (interrupted_ || !web || !http_ || !make_adaptive_ || !sniff(uri)) return false;
-    WNK_LOGI("csweb", "a VIDEO link answered with a playlist: playing it as HLS/DASH");
+    if (interrupted_ || !web || !http_) return false;
+    const auto kind = sniff(uri);
+    if (interrupted_) return false;
+    if (kind == Probe::Denied) *error = "HTTP 403";
+    if (kind == Probe::WebPage) *error = "Server returned a web page instead of video";
+    if (kind == Probe::Media && make_plain_) {
+        auto plain = make_plain_();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (interrupted_) return false;
+            file_ = std::move(plain);
+        }
+        return file_->open(uri, error);
+    }
+    if (kind != Probe::Playlist || !make_adaptive_) return false;
+    WNK_LOGI("csweb", "a video link returned a playlist, switching to HLS/DASH");
     std::unique_ptr<MediaSource> a = make_adaptive_();
     MediaSource *raw = a.get();
     {
@@ -64,7 +79,7 @@ bool SniffingSource::open(const std::string &uri, std::string *error) {
     return raw->open(uri, error);
 }
 
-bool SniffingSource::sniff(const std::string &uri) {
+SniffingSource::Probe SniffingSource::sniff(const std::string &uri) {
     wnk::net::HttpRequest req;
     req.url = uri;
     req.headers = headers_;
@@ -76,7 +91,9 @@ bool SniffingSource::sniff(const std::string &uri) {
         token = cancel_.token();
     }
     wnk::net::HttpStreamSink sink;
+    long response = 0;
     sink.on_response = [&](long status, const wnk::net::Headers &headers) {
+        response = status;
         if (status < 200 || status >= 300) return false;
         for (const auto &[name, value] : headers) {
             if (lower(name) == "content-type") content_type = value;
@@ -88,7 +105,16 @@ bool SniffingSource::sniff(const std::string &uri) {
         return head.size() < kSniffBytes && !looks_like_manifest(content_type, head);  // stop once decided
     };
     http_->stream(req, token, sink);  // stopped early on purpose: judged on what arrived
-    return !token.cancelled() && looks_like_manifest(content_type, head);
+    if (token.cancelled()) return Probe::Unknown;
+    if (response == 403) return Probe::Denied;
+    if (response < 200 || response >= 300) return Probe::Unknown;
+    if (looks_like_manifest(content_type, head)) return Probe::Playlist;
+    // Only retry when the ordinary GET actually returned MP4, Matroska/WebM or MPEG-TS.
+    if ((head.size() >= 8 && head.compare(4, 4, "ftyp") == 0) || head.compare(0, 4, "\x1a\x45\xdf\xa3") == 0 ||
+        (head.size() > 376 && head[0] == 'G' && head[188] == 'G' && head[376] == 'G')) return Probe::Media;
+    const auto prefix = lower(std::string(trim_start(head).substr(0, 16)));
+    if (prefix.rfind("<html", 0) == 0 || prefix.rfind("<!doctype html", 0) == 0) return Probe::WebPage;
+    return Probe::Unknown;
 }
 
 void SniffingSource::interrupt() {

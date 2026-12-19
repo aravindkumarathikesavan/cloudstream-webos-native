@@ -12,6 +12,22 @@ constexpr int64_t kMinDurationMs = 30000;    // setViewPos: "too short"
 constexpr int64_t kNextEpisodePercent = 90;  // NEXT_WATCH_EPISODE_PERCENTAGE
 constexpr int64_t kRestartPercent = 95;      // GeneratorPlayer.getPos
 
+// Ignore punctuation and case, retaining digits (sequels) and UTF-8 title bytes.
+std::string movie_title(const Show &s) {
+    if (s.type != "Movie" && s.type != "AnimeMovie" && s.type != "Torrent") return {};
+    std::string title;
+    for (unsigned char c : s.name) {
+        if (c >= 'A' && c <= 'Z') title += static_cast<char>(c + ('a' - 'A'));
+        else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c >= 128) title += static_cast<char>(c);
+    }
+    if (s.year > 0) {
+        const auto year = std::to_string(s.year);
+        if (title.size() > year.size() && title.compare(title.size() - year.size(), year.size(), year) == 0 &&
+            s.name.find("(" + year + ")") != std::string::npos) title.resize(title.size() - year.size());
+    }
+    return title;
+}
+
 json show_json(const Show &s) {
     return {{"provider", s.provider}, {"url", s.url}, {"name", s.name}, {"type", s.type}, {"poster", s.poster_url},
             {"year", s.year}};
@@ -83,7 +99,17 @@ std::vector<Bookmark> Library::bookmarks(WatchType type) const {
 
 void Library::set_view_pos_and_resume(const Show &show, const EpisodeRef &current, const std::optional<EpisodeRef> &next,
                                       int64_t position_ms, int64_t duration_ms, int64_t now_ms) {
-    if (duration_ms <= 0) return;
+    if (duration_ms <= 0 || show.live()) return;
+    Show saved = show;
+    if (!movie_title(show).empty() && current.episode == 0 && current.season == 0) {
+        // Move the entry to the current provider. Keep its own URL/data for reopening.
+        while (auto previous = resume(saved)) {
+            if (!saved.year) saved.year = previous->show.year;
+            if (duration_ms >= kMinDurationMs)
+                positions_.erase(episode_key(previous->show.provider, previous->episode.data));
+            remove_resume(previous->show.provider, previous->show.url);
+        }
+    }
     if (duration_ms >= kMinDurationMs) {
         positions_[episode_key(show.provider, current.data)] = {position_ms, duration_ms, now_ms};
         if (positions_.size() > kMaxPositions) {
@@ -99,7 +125,7 @@ void Library::set_view_pos_and_resume(const Show &show, const EpisodeRef &curren
         resume_.erase(key);  // watched the last one
         return;
     }
-    resume_[key] = {show, next_ep ? *next : current, now_ms};
+    resume_[key] = {saved, next_ep ? *next : current, now_ms};
 }
 
 std::optional<Position> Library::view_pos(const std::string &provider, const std::string &data) const {
@@ -119,6 +145,31 @@ std::optional<Resume> Library::resume(const std::string &provider, const std::st
     auto it = resume_.find(show_key(provider, url));
     if (it == resume_.end()) return std::nullopt;
     return it->second;
+}
+
+std::optional<Resume> Library::resume(const Show &show) const {
+    auto best = resume(show.provider, show.url);
+    const auto title = movie_title(show);
+    if (title.empty()) return best;
+    int year = show.year;
+    for (const auto &[key, r] : resume_) {
+        if (r.episode.season || r.episode.episode || movie_title(r.show) != title) continue;
+        if (r.show.year && year && r.show.year != year) {
+            if (!show.year) return resume(show.provider, show.url);  // ambiguous remake
+            continue;
+        }
+        if (r.show.year) year = r.show.year;
+        if (!best || r.updated_ms > best->updated_ms) best = r;
+    }
+    return best;
+}
+
+int64_t Library::start_position_ms(const Show &show, const std::string &data) const {
+    if (show.live()) return 0;
+    if (!movie_title(show).empty()) {
+        if (const auto r = resume(show)) return start_position_ms(r->show.provider, r->episode.data);
+    }
+    return start_position_ms(show.provider, data);
 }
 
 std::vector<Resume> Library::resume_list() const {

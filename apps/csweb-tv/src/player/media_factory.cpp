@@ -126,12 +126,24 @@ std::unique_ptr<MediaSource> make_source(const runtime::Link &link, std::shared_
     FfmpegSourceOptions o;
     o.http = http;
     o.http_stream.headers = headers;
+    std::string label;
+    for (unsigned char c : link.source + " " + link.name) {
+        if (std::isalnum(c)) label += static_cast<char>(std::tolower(c));
+    }
+    const bool fsl = label.find("fsl") != std::string::npos;
+    if (fsl || label.find("hubcloud") != std::string::npos || label.find("vcloud") != std::string::npos) {
+        o.http_stream.index_cache_bytes = fsl ? 512u << 10 : 2u << 20;
+        o.http_stream.keep_behind_bytes = fsl ? 1u << 20 : 2u << 20;
+        o.http_stream.retry_rate_limit = true;
+    }
     o.dolby_vision_as_hdr10 = !use_dolby_vision;
     o.decryption_keys = keys;  // Common Encryption in a single MP4 file
-    std::unique_ptr<MediaSource> video = std::make_unique<FfmpegSource>(std::move(o));
+    std::unique_ptr<MediaSource> video = std::make_unique<FfmpegSource>(o);
     if (link.link_type == "VIDEO" || link.link_type.empty()) {
         // A playlist typed VIDEO (no .m3u8/.mpd in its URL): tried as a file first (sniffing_source.hpp).
-        video = std::make_unique<SniffingSource>(std::move(video), http, headers, make_adaptive);
+        o.http_stream.plain_initial_get = true;
+        auto plain = [o = std::move(o)] { return std::make_unique<FfmpegSource>(o); };
+        video = std::make_unique<SniffingSource>(std::move(video), http, headers, make_adaptive, std::move(plain));
     }
     if (link.audio_tracks.empty()) return video;
     // CS3IPlayer.getAudioSources: each AudioFile with its own headers (CloudStream's user agent unless

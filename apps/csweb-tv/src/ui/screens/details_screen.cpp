@@ -389,7 +389,7 @@ void DetailsScreen::show(Ui &ui) {
     group_row_->clear_children();
     if (episodic) {
         // Where the viewer stopped, else season 1 (ResultViewModel2's preferStartSeason and -Episode).
-        const auto at = s_.library->get().resume(provider_, show_info().url);
+        const auto at = s_.library->get().resume(show_info());
         group_ = runtime::first_group(groups_, at ? at->episode.season : 1)->first;
         size_t range = 0;
         for (const auto &kv : groups_) {
@@ -469,7 +469,7 @@ void DetailsScreen::show_group(const runtime::EpisodeGroup &g, size_t range) {
     refresh_library();
     // The row starts at the episode to go on with.
     size_t at = play_index_;
-    if (const auto r = s_.library->get().resume(provider_, show_info().url)) {
+    if (const auto r = s_.library->get().resume(show_info())) {
         for (size_t i = first_; i < first_ + shown_; i++) if (eps[i].data == r->episode.data) at = i;
     }
     episodes_->scroll_to_index(at - first_, false);
@@ -757,14 +757,14 @@ void DetailsScreen::refresh_library() {
     if (!loaded_) return;
     refresh_play();
     // ResultFragmentTv: Resume takes Play's place. A live stream has no place to go back to.
-    auto r = live() ? std::nullopt : lib.resume(sh.provider, sh.url);
+    auto r = live() ? std::nullopt : lib.resume(sh);
     if (r && !groups_.empty() && std::none_of(details_.episodes.begin(), details_.episodes.end(),
                                               [&](const runtime::Episode &e) { return e.data == r->episode.data; }))
         r.reset();  // no longer listed
     const bool playable = !groups_.empty() || !details_.data_url.empty();
     resume_->set_visible(r.has_value() && playable);
     play_->set_visible(!r && playable);
-    const auto at = r ? lib.view_pos(sh.provider, r->episode.data) : std::nullopt;
+    const auto at = r ? lib.view_pos(r->show.provider, r->episode.data) : std::nullopt;
     if (at && at->duration_ms > at->position_ms) progress_->show(*at);
     else progress_->set_visible(false);
     if (r) resume_->set_text(groups_.empty() ? std::string("Resume") :
@@ -774,7 +774,7 @@ void DetailsScreen::refresh_library() {
 }
 
 void DetailsScreen::play_resume(Ui &ui) {
-    const auto r = s_.library->get().resume(provider_, show_info().url);
+    const auto r = s_.library->get().resume(show_info());
     if (!r) return;
     if (groups_.empty()) {
         play(ui, nullptr);  // the player goes to the saved position

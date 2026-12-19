@@ -8,6 +8,7 @@
 #include "ui/widgets/glass_dialog.hpp"
 #include "ui/widgets/icons.hpp"
 #include "ui/widgets/pill_button.hpp"
+#include "ui/widgets/plugin_scroll.hpp"
 #include "ui/widgets/side_menu.hpp"
 
 #include "wnk/log.hpp"
@@ -38,7 +39,7 @@ std::string row_suffix(const std::string &name) {
 }
 
 Column &page(View &screen, const std::string &title, const std::string &intro) {
-    auto &scroll = screen.add<ScrollView>();
+    auto &scroll = screen.add<PluginScroll>();
     scroll.margin = 160;
     auto &col = scroll.add<Column>(22);
     col.set_padding({theme::kContentX, 56, 64, 80});

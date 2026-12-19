@@ -140,7 +140,7 @@ Details parse_details(const json &e) {
     return d;
 }
 
-std::string unescape_url(const std::string &url) {
+static std::string decode_web_url(const std::string &url) {
     if (url.find('\\') == std::string::npos) return url;
     auto hex = [](char c) -> int {
         if (c >= '0' && c <= '9') return c - '0';
@@ -164,7 +164,7 @@ std::string unescape_url(const std::string &url) {
                 ok = h >= 0;
                 v = v * 16 + h;
             }
-            if (ok && v >= 0x21 && v < 0x7f) {
+            if (ok && v >= 0x20 && v < 0x7f) {
                 out += static_cast<char>(v);
                 i += 5;
                 continue;
@@ -174,6 +174,23 @@ std::string unescape_url(const std::string &url) {
     }
     const bool web = out.rfind("http://", 0) == 0 || out.rfind("https://", 0) == 0;
     return web ? out : url;
+}
+
+std::string unescape_url(const std::string &raw) {
+    // Keep signed query delimiters, plus signs and existing escapes byte-for-byte.
+    const size_t start = raw.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos) return raw;
+    const auto end = raw.find_last_not_of(" \t\r\n");
+    const std::string url = decode_web_url(raw.substr(start, end - start + 1));
+    if (url.rfind("https://", 0) != 0 && url.rfind("http://", 0) != 0) return raw;
+    const auto path = url.find_first_of("/?#", url.find("://") + 3);
+    if (path == std::string::npos || url.find(' ', path) == std::string::npos) return url;
+    std::string out = url.substr(0, path);
+    for (size_t i = path; i < url.size(); ++i) {
+        if (url[i] == ' ') out += "%20";
+        else out += url[i];
+    }
+    return out;
 }
 
 Link parse_link(const json &e) {

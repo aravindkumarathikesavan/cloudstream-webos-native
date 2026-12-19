@@ -124,7 +124,10 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
     // Focusable like CloudStream's time bar: Up from the buttons, Left/Right scrub.
     progress_ = &bottom_->add<SeekBar>(
         [this](Ui &, int64_t at) {
-            if (controller_) controller_->seek(at);
+            if (controller_) {
+                position_us_ = at;
+                controller_->seek(at);
+            }
         },
         [this](Ui &) { show_controls(); });
     progress_->name = "player.seekbar";
@@ -144,7 +147,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
     };
     constexpr float kH = 80, kToolH = 72;
     icon("replay", "Back", PillButton::Style::Ghost, kH, [this](Ui &) {
-        if (controller_) controller_->seek_relative(-seek_us(false));
+        if (controller_) seek_relative(-seek_us(false));
     });
     pause_ = &icon("pause", "Play or pause", PillButton::Style::Glass, 84, [this](Ui &) {
         if (controller_) controller_->toggle_pause();
@@ -152,7 +155,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
     pause_->name = "player.pause";
     pause_->set_fill(theme::kGlassFill);
     icon("refresh", "Forward", PillButton::Style::Ghost, kH, [this](Ui &) {
-        if (controller_) controller_->seek_relative(seek_us(false));
+        if (controller_) seek_relative(seek_us(false));
     });
     next_ = &icon("skip", "Next episode", PillButton::Style::Ghost, kH, [this](Ui &ui) { play_next(ui); });
     next_->name = "player.next";
@@ -172,7 +175,6 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
     tool("Sources", "link", "player.sources", [this](Ui &ui) { open_sources(ui); });
     tool("Subtitles", "subtitles", "player.subtitles", [this](Ui &ui) { open_subtitles(ui); });
     tool("Tracks", "audio", "player.tracks", [this](Ui &ui) { open_tracks(ui); });
-    resize_ = player::resize_mode(s_.settings->get_int(settings::kResizeMode, 0));
     // Only its icon beside Episodes: five words do not fit in the row with the times.
     tool(target_.episodes.size() > 1 ? "" : "Resize", "aspect", "player.resize", [this](Ui &ui) { next_resize(ui); })
         .accessible_label = "Resize";
@@ -382,7 +384,13 @@ void PlayerScreen::stop_playback() {
 }
 
 void PlayerScreen::play_link(Ui &ui, size_t index) {
+    // Preserve the playhead even when the new source fails before its first frame.
+    if (controller_ && !target_.show.live() && duration_us_ > 0 && position_us_ > 0 && position_us_ < duration_us_) {
+        reopen_at_us_ = position_us_;
+        save_position();
+    }
     stop_playback();
+    position_us_ = duration_us_ = kNoTime;
     if (index != proxy_retry_index_) {
         proxy_retry_index_ = index;
         proxy_retries_ = 0;
@@ -526,16 +534,23 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
             variants_ = snap.info.video_variants;
             if (reopen_at_us_ != kNoTime) {
                 // Opened again for another quality: continue there (a live stream rejoins its edge).
-                if (snap.info.duration_us != kNoTime) controller_->seek(reopen_at_us_);
+                if (snap.info.duration_us > reopen_at_us_ && !target_.show.live()) {
+                    position_us_ = reopen_at_us_;
+                    duration_us_ = snap.info.duration_us;
+                    controller_->seek(position_us_);
+                }
                 reopen_at_us_ = kNoTime;
+                resumed_ = true;
             }
             // GeneratorPlayer.getPos: continue where the viewer stopped (not past 95 %).
             if (!resumed_) {
                 resumed_ = true;
-                const int64_t start = s_.library->get().start_position_ms(target_.provider, target_.data);
-                if (start > 0) {
+                const int64_t start = s_.library->get().start_position_ms(target_.show, target_.data);
+                if (start > 0 && (snap.info.duration_us == kNoTime || start < snap.info.duration_us / 1000)) {
                     WNK_LOGI(kCat, "player: resuming at %lld s", static_cast<long long>(start / 1000));
-                    controller_->seek(start * 1000);
+                    position_us_ = start * 1000;
+                    duration_us_ = snap.info.duration_us;
+                    controller_->seek(position_us_);
                 }
             }
             tracks_ = snap.info.tracks;
@@ -568,7 +583,11 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
             // its own callback.
             errored_.insert(current_);
             next_pending_ = true;
-            const std::string why = error.empty() ? std::string("playback error") : error;
+            std::string why = error.empty() ? std::string("playback error") : error;
+            if (error.find("HTTP 429") != std::string::npos) why = "Server rate limit (HTTP 429)";
+            else if (error.find("HTTP 403") != std::string::npos) why = "Server refused access (HTTP 403)";
+            else if (error.find("Invalid data found when processing input") != std::string::npos)
+                why = "Unrecognized video data";
             const bool personal = !proxy_in_use_.empty() && proxy_country_.empty();
             if (Ui *u = this->ui()) u->toast((personal ? "This link failed through your proxy: " : "This link failed: ") + why, 3500);
         }
@@ -599,11 +618,17 @@ void PlayerScreen::next_mirror(Ui &ui) {
     // GeneratorPlayer.getNextLink: the next link after the current one in sorted order.
     const auto order = player::sort_links(links_, link_preferences(s_));
     auto it = std::find(order.begin(), order.end(), current_);
-    for (++it; it < order.end(); ++it) {
+    // A manual choice or a late result can leave working links before this one.
+    for (size_t n = 1; it != order.end() && n < order.size(); ++n) {
+        if (++it == order.end()) it = order.begin();
         if (player::playable(links_[*it]) && !errored_.count(*it)) {
             play_link(ui, *it);
             return;
         }
+    }
+    if (!target_.show.live() && duration_us_ > 0 && position_us_ > 0 && position_us_ < duration_us_) {
+        reopen_at_us_ = position_us_;
+        save_position();
     }
     no_links("No more links to try");
     if (!loading_) return;
@@ -703,19 +728,19 @@ bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
             return true;
         case Action::Play: controller_->play(); return true;
         case Action::Pause: controller_->pause(); return true;
-        case Action::Rewind: controller_->seek_relative(-seek_us(hidden)); return true;
-        case Action::FastForward: controller_->seek_relative(seek_us(hidden)); return true;
+        case Action::Rewind: seek_relative(-seek_us(hidden)); return true;
+        case Action::FastForward: seek_relative(seek_us(hidden)); return true;
         case Action::Confirm:
             if (!hidden) return false;
             if (e.phase == Phase::Press) controller_->toggle_pause();
             return true;
         case Action::Left:
             if (!hidden) return false;
-            controller_->seek_relative(-seek_us(true));
+            seek_relative(-seek_us(true));
             return true;
         case Action::Right:
             if (!hidden) return false;
-            controller_->seek_relative(seek_us(true));
+            seek_relative(seek_us(true));
             return true;
         case Action::Up:
         case Action::Down:
@@ -768,7 +793,8 @@ void PlayerScreen::update(Ui &ui, float dt) {
         next_mirror(ui);
         return;
     }
-    position_us_ = s.position_us;
+    if (s.state != PlayState::Opening && s.state != PlayState::Error && s.position_us != kNoTime)
+        position_us_ = s.position_us;
     if (s.duration_us > 0) duration_us_ = s.duration_us;
     if (s.state == PlayState::Playing) {
         if (playback_start_ms_ == 0) playback_start_ms_ = ui.now_ms();
@@ -1016,6 +1042,13 @@ void PlayerScreen::open_subtitle_delay(Ui &ui) {
     ui.focus(sp);
 }
 
+void PlayerScreen::seek_relative(int64_t delta) {
+    controller_->seek_relative(delta);
+    // Capture the request before an immediate range error clears the controller's target.
+    const auto at = controller_->snapshot().position_us;
+    if (at != kNoTime) position_us_ = at;
+}
+
 int64_t PlayerScreen::seek_us(bool controls_hidden) const {
     const long long s = s_.settings->get_int(controls_hidden ? settings::kSeekOff : settings::kSeekOn, 10);
     return (s > 0 && s <= 600 ? s : 10) * 1000000LL;
@@ -1097,7 +1130,6 @@ void PlayerScreen::open_tracks(Ui &ui) {
 
 void PlayerScreen::next_resize(Ui &ui) {
     resize_ = player::next_resize(resize_);
-    s_.settings->set(settings::kResizeMode, static_cast<int>(resize_));
     place_video(video_w_, video_h_);
     ui.toast(player::resize_label(resize_), 1500);
 }
@@ -1123,7 +1155,7 @@ void PlayerScreen::set_quality(Ui &ui, player::PinnedQuality q) {
 void PlayerScreen::save_position() {
     // Only real progress of a known length (live streams have none).
     if (!started_ || position_us_ == kNoTime || duration_us_ == kNoTime || duration_us_ <= 0 || position_us_ < 0) return;
-    if (target_.show.url.empty()) return;
+    if (target_.show.url.empty() || target_.show.live() || position_us_ == 0) return;
     library::EpisodeRef cur{target_.data, target_.subtitle, target_.season, target_.episode};
     std::optional<library::EpisodeRef> next;
     if (!target_.queue.empty()) next = target_.queue.front();

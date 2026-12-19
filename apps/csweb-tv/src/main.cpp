@@ -28,6 +28,7 @@ int main(int argc, char **argv) {
     config.font_bold = "app-font/Gabarito-Bold.ttf";
     config.fallback_fonts = {"fonts/AtkinsonHyperlegible-Regular.ttf", "emoji-font/NotoEmoji.ttf", "math-font/NotoSansMath-Regular.ttf"};
     config.http = true;
+    config.http_cache_bytes = 12u << 20;  // HTTP responses and artwork only, separate from plugin storage
     config.storage = true;
     config.theme = csweb::ui::theme::make_kit_theme();
     config.script_env_prefix = "WNK_CSWEB";

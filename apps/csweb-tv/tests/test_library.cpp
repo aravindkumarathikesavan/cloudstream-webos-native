@@ -118,3 +118,43 @@ TEST("clearing continue watching keeps the saved positions (deleteAllResumeState
     CHECK(lib.view_pos("Prov", "data1").has_value());
     CHECK_EQ(lib.start_position_ms("Prov", "data1"), int64_t(600000));
 }
+
+TEST("one_movie_resume_across_providers_and_new_links") {
+    Library lib;
+    Show a{"A", "/first", "O.M: Operation Mole", "Movie", "", 2026};
+    Show b{"B", "/second", "O M Operation Mole (2026)", "Movie", "", 2026};
+    lib.set_view_pos_and_resume(a, {"first-link", "", 0, 0}, std::nullopt, 1200000, 7200000, 1);
+    Library back = Library::from_json(lib.to_json());
+    CHECK_EQ(back.start_position_ms(a, "replacement"), int64_t(1200000));
+    CHECK_EQ(back.start_position_ms(b, "other"), int64_t(1200000));
+    back.set_view_pos_and_resume(b, {"other", "", 0, 0}, std::nullopt, 1500000, 7200000, 2);
+    CHECK_EQ(back.resume_list().size(), size_t(1));
+    CHECK_EQ(back.start_position_ms(a, "first-link"), int64_t(1500000));
+    Show other = a;
+    other.year = 1999;
+    CHECK_EQ(back.start_position_ms(other, "remake"), int64_t(0));
+    other = a;
+    other.type = "TvSeries";
+    CHECK_EQ(back.start_position_ms(other, "episode"), int64_t(0));
+    other.type = "Live";
+    CHECK_EQ(back.start_position_ms(other, "other"), int64_t(0));
+    back.set_view_pos_and_resume(b, {"last", "", 0, 0}, std::nullopt, 7200000, 7200000, 3);
+    CHECK(back.resume_list().empty());
+    CHECK_EQ(back.start_position_ms(a, "first-link"), int64_t(0));
+}
+
+TEST("movie_resume_keeps_remakes_and_profiles_separate") {
+    Library lib;
+    Show original{"A", "/original", "Dune", "Movie", "", 1984};
+    Show remake{"B", "/remake", "Dune", "Movie", "", 2021};
+    Show unknown{"C", "/unknown", "Dune", "Movie", "", 0};
+    lib.set_view_pos_and_resume(original, {"a", "", 0, 0}, std::nullopt, 1200000, 7200000, 1);
+    CHECK_EQ(lib.start_position_ms(unknown, "c"), int64_t(1200000));
+    lib.set_view_pos_and_resume(remake, {"b", "", 0, 0}, std::nullopt, 900000, 7200000, 2);
+    CHECK_EQ(lib.resume_list().size(), size_t(2));
+    CHECK_EQ(lib.start_position_ms(unknown, "c"), int64_t(0));
+    CHECK_EQ(lib.start_position_ms(original, "new"), int64_t(1200000));
+    CHECK_EQ(lib.start_position_ms(remake, "new"), int64_t(900000));
+    Library another_profile;
+    CHECK_EQ(another_profile.start_position_ms(remake, "b"), int64_t(0));
+}

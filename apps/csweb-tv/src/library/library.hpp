@@ -81,6 +81,9 @@ class Library {
     // GeneratorPlayer.getPos: where to start, 0 when unknown or past 95 %.
     int64_t start_position_ms(const std::string &provider, const std::string &data) const;
     std::optional<Resume> resume(const std::string &provider, const std::string &url) const;
+    // Movies may have different plugin URLs and loadLinks data for the same release.
+    std::optional<Resume> resume(const Show &show) const;
+    int64_t start_position_ms(const Show &show, const std::string &data) const;
     std::vector<Resume> resume_list() const;  // most recent first (getResumeWatching)
     void remove_resume(const std::string &provider, const std::string &url);
     void clear_resume();  // DataStoreHelper.deleteAllResumeStateIds: positions are kept

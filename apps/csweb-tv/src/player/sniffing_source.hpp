@@ -5,7 +5,7 @@
 // ExoPlayer as video/mp4 and it fails there too. This source opens the link as a file first, so
 // ordinary videos cost nothing extra; only when that fails does it fetch the first bytes (with the
 // link's headers) and, if the server answers with a playlist content type or the body is one, play
-// it through the adaptive source instead. Any other failure keeps the file source's error.
+// it through the adaptive source instead. A plain GET returning recognizable media can also recover a failed range request.
 #pragma once
 
 #include "wnk/async/async.hpp"
@@ -29,7 +29,7 @@ class SniffingSource final : public wnk::media::MediaSource {
  public:
     using Factory = std::function<std::unique_ptr<wnk::media::MediaSource>()>;
     SniffingSource(std::unique_ptr<wnk::media::MediaSource> file, std::shared_ptr<wnk::net::HttpTransport> http,
-                   wnk::net::Headers headers, Factory make_adaptive);
+                   wnk::net::Headers headers, Factory make_adaptive, Factory make_plain = {});
 
     bool open(const std::string &uri, std::string *error) override;
     const wnk::media::MediaInfo &info() const override { return active()->info(); }
@@ -51,12 +51,13 @@ class SniffingSource final : public wnk::media::MediaSource {
         std::lock_guard<std::mutex> lock(mutex_);
         return adaptive_ ? adaptive_.get() : file_.get();
     }
-    bool sniff(const std::string &uri);
+    enum class Probe { Unknown, Playlist, Media, WebPage, Denied };
+    Probe sniff(const std::string &uri);
 
     std::unique_ptr<wnk::media::MediaSource> file_;
     std::shared_ptr<wnk::net::HttpTransport> http_;
     wnk::net::Headers headers_;
-    Factory make_adaptive_;
+    Factory make_adaptive_, make_plain_;
     mutable std::mutex mutex_;  // adaptive_ and cancel_
     std::unique_ptr<wnk::media::MediaSource> adaptive_;
     wnk::async::CancellationSource cancel_;

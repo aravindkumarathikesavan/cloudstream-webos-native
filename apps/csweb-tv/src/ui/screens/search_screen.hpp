@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Search (design 02), like CloudStream's SearchFragment/SearchViewModel: the query goes to every
-// loaded provider at once, results are grouped by provider as each answers, providers still
+// loaded provider in batches, results are grouped by provider as each answers, providers still
 // searching and the ones that failed are named, and recent queries are kept (search history).
 // Typing uses LG's on-screen keyboard through the kit's TextField. The type chips choose which
 // providers are asked (SearchFragment.search with the language and preferred-media settings).
@@ -20,6 +20,7 @@
 #include "wnk/ui/collection.hpp"
 #include "wnk/ui/navigation.hpp"
 
+#include <deque>
 #include <map>
 #include <string>
 #include <vector>
@@ -57,6 +58,7 @@ class SearchScreen : public MenuScreen {
     void show_history();
     void clear_history(wnk::ui::Ui &ui);
     void update_status();
+    void dispatch_searches();
     void cancel();
     void refresh_chips();
     void choose_source(wnk::ui::Ui &ui);  // every source, or only one
@@ -72,6 +74,7 @@ class SearchScreen : public MenuScreen {
     wnk::ui::Column *results_ = nullptr;
     wnk::ui::Label *status_ = nullptr;  // under the field: what the search is doing
     wnk::ui::Label *hint_ = nullptr;    // the results before the first search
+    std::deque<std::string> pending_;
     size_t asked_ = 0;                   // sources asked for the current query
     size_t skipped_ = 0;                 // sources the type chips and language filters left out
     std::vector<std::unique_ptr<Group>> groups_;

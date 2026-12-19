@@ -92,6 +92,7 @@ void Application::on_start(wnk::app::Context &ctx) {
 
     settings_ = std::make_unique<settings::SettingsStore>(ctx.store(), ctx.pool());
     settings_->load();
+    runtime::set_media_dns(settings::dns_value(*settings_));
     services_.settings = settings_.get();
     // The profile chosen last time (DataStoreHelper.selectedKeyIndex) decides which library and
     // per-profile settings are used.
@@ -110,6 +111,7 @@ void Application::on_start(wnk::app::Context &ctx) {
         services_.http = http_.get();
         wnk::net::CurlOptions po;
         po.cookies = true;
+        po.media_dns = true;
         po.user_agent = player::kCloudStreamUserAgent;
         services_.player_http = wnk::net::make_curl_transport(po);
     }

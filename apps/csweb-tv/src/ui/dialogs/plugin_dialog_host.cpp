@@ -5,6 +5,7 @@
 #include "ui/theme/theme.hpp"
 #include "ui/widgets/glass_dialog.hpp"
 #include "ui/widgets/pill_button.hpp"
+#include "ui/widgets/plugin_scroll.hpp"
 #include "ui/widgets/sheet_row.hpp"
 
 #include "wnk/log.hpp"
@@ -32,6 +33,75 @@ int int_of(const json &j, const char *key) {
     auto it = j.find(key);
     return it != j.end() && it->is_number_integer() ? it->get<int>() : 0;
 }
+// Android layouts often wrap the header, ScrollView and footer in extra columns.
+bool contains_list(const json &v) {
+    if (!v.is_object()) return false;
+    if (bool_of(v, "scroll", false)) return true;
+    const auto c = v.find("children");
+    return text_of(v, "type") == "column" && c != v.end() && c->is_array() &&
+           std::any_of(c->begin(), c->end(), contains_list);
+}
+
+// A plugin can also send a flat form with buttons at its edges and no ScrollView.
+bool action_group(const json &v) {
+    const auto type = text_of(v, "type");
+    if (type == "button") return true;
+    if (type != "row" && type != "column") return false;
+    const auto c = v.find("children");
+    if (c == v.end() || !c->is_array()) return false;
+    bool button = false;
+    for (const auto &child : *c) {
+        if (action_group(child)) button = true;
+        else if (text_of(child, "type") != "label" && text_of(child, "type") != "space") return false;
+    }
+    return button;
+}
+
+struct DialogParts {
+    std::vector<const json *> parts;
+    size_t first = 0, end = 0;  // only [first, end) scrolls
+
+    void collect(const json &v) {
+        if (bool_of(v, "scroll", false)) {
+            if (!end) first = parts.size();
+            end = parts.size() + 1;
+        } else if (contains_list(v)) {
+            for (const auto &child : v.at("children")) if (child.is_object()) collect(child);
+            return;
+        }
+        parts.push_back(&v);
+    }
+
+    void split(const json &view) {
+        const json *root = &view;
+        while (text_of(*root, "type") == "column") {
+            const auto c = root->find("children");
+            if (c == root->end() || !c->is_array()) break;
+            if (c->size() == 1 && text_of(c->front(), "type") == "column") {
+                root = &c->front();
+                continue;
+            }
+            for (const auto &child : *c) if (child.is_object()) collect(child);
+            break;
+        }
+        if (!end) {
+            end = parts.size();
+            // Include a heading before a top action, but leave item labels with their fields.
+            for (size_t i = 0; i < end; ++i) {
+                if (action_group(*parts[i])) first = i + 1;
+                else if (text_of(*parts[i], "type") != "label" && text_of(*parts[i], "type") != "space") break;
+            }
+            while (end > first && action_group(*parts[end - 1])) --end;
+        }
+        if (first == end || (!first && end == parts.size())) {
+            // Keep plain dialogs and menus made entirely of buttons intact.
+            parts = {&view};
+            first = 0;
+            end = 1;
+        }
+    }
+};
+
 // The views built from a description are named after their keys, so focus can follow a redraw.
 std::string view_name(const std::string &key) { return "plugin.dialog.v." + key; }
 View *find_named(View *v, const std::string &name) {
@@ -123,51 +193,56 @@ void PluginDialogHost::show(Ui &ui, const json &d) {
 
 void PluginDialogHost::fill(Dialog &dlg, const json &d, int id) {
     fields_.clear();
+    static_cast<GlassDialog &>(dlg).reset_plugin_layout();
     dlg.body().clear_children();
-    auto &scroll = dlg.body().add<ScrollView>();
+    heading_ = text_of(d, "title").empty();
+    DialogParts layout;
+    if (auto v = d.find("view"); v != d.end() && v->is_object()) layout.split(*v);
+    const auto &parts = layout.parts;
+    const size_t first = layout.first, end = layout.end;
+
+    auto fixed = [&](size_t from, size_t to, bool top) -> Column * {
+        if (from == to) return nullptr;
+        auto &bar = dlg.body().add<Column>(12);
+        bar.set_width(Dim::fill()).set_padding({8, top ? 0.f : 16.f, 8, top ? 16.f : 0.f});
+        View *line = nullptr;
+        size_t letters = 0;
+        for (size_t i = from; i < to; ++i) {
+            const auto &child = *parts[i];
+            if (text_of(child, "type") == "button") {
+                const size_t n = text_of(child, "text").size() + 6;
+                if (!line || letters + n > 44) {
+                    line = &bar.add<wnk::ui::Row>(12);
+                    letters = 0;
+                }
+                letters += n;
+            } else {
+                line = nullptr;
+            }
+            build(line ? *line : bar, child, id);
+        }
+        return &bar;
+    };
+    Column *above = fixed(0, first, true);
+    auto &scroll = dlg.body().add<PluginScroll>();
     scroll.set_width(Dim::fill());
     scroll.margin = 120;
     auto &body = scroll.add<Column>(14);
     body.set_width(Dim::fill()).set_padding(Insets::all(8));
-    Column *below = nullptr;  // what the plugin put under its scrolling part: stays in view, as on Android
-    heading_ = text_of(d, "title").empty();
-    if (auto v = d.find("view"); v != d.end() && v->is_object()) {
-        const auto c = v->find("children");
-        const bool column = v->value("type", "") == "column" && !bool_of(*v, "scroll", false) && c != v->end() && c->is_array();
-        const auto scrolls = [](const json &child) { return child.is_object() && bool_of(child, "scroll", false); };
-        if (column && std::any_of(c->begin(), c->end(), scrolls)) {
-            View *line = nullptr;  // short buttons share a line, so more of the list shows
-            size_t letters = 0;
-            for (const auto &child : *c) {
-                if (!child.is_object()) continue;
-                View *to = below != nullptr ? static_cast<View *>(below) : &body;
-                if (below != nullptr && child.value("type", "") == "button") {
-                    const size_t n = text_of(child, "text").size() + 6;  // and its padding
-                    if (line == nullptr || letters + n > 44) {
-                        line = &below->add<wnk::ui::Row>(12);
-                        letters = 0;
-                    }
-                    letters += n;
-                    to = line;
-                } else {
-                    line = nullptr;
-                }
-                build(*to, child, id);
-                if (below == nullptr && scrolls(child)) {
-                    below = &dlg.body().add<Column>(12);
-                    below->set_width(Dim::fill()).set_padding({8, 16, 8, 0});
-                }
-            }
-        } else {
-            build(body, *v, id);
-        }
-    }
+    for (size_t i = first; i < end; ++i) build(body, *parts[i], id);
+    Column *below = fixed(end, parts.size(), false);
     heading_ = false;
-    // A long list is not walked to its end to reach Save: Right goes there.
-    static_cast<GlassDialog &>(dlg).on_key = [list = &scroll, below](Ui &ui, const wnk::input::ActionEvent &a) {
-        if (below == nullptr || a.action != wnk::input::Action::Right || a.phase == wnk::input::Phase::Release) return false;
+    // Reach either action bar without walking the list. Right retains the footer shortcut.
+    static_cast<GlassDialog &>(dlg).on_key = [list = &scroll, above, below, origin = static_cast<View *>(nullptr)](
+            Ui &ui, const wnk::input::ActionEvent &a) mutable {
+        using wnk::input::Action;
+        if (a.phase == wnk::input::Phase::Release) return false;
+        if (origin && ((a.action == Action::Down && ui.has_focus_within(above)) ||
+                       (a.action == Action::Up && ui.has_focus_within(below)))) {
+            return ui.focus(std::exchange(origin, nullptr));
+        }
+        if (a.action != Action::Right && a.action != Action::Left) return false;
         if (!ui.has_focus_within(list) || dynamic_cast<TextField *>(ui.focused()) != nullptr) return false;
-        // Its last button, Save as a rule.
         const std::function<bool(View &)> last = [&](View &v) {
             if (!v.visible() || !v.enabled()) return false;
             for (auto it = v.children().rbegin(); it != v.children().rend(); ++it) {
@@ -175,7 +250,12 @@ void PluginDialogHost::fill(Dialog &dlg, const json &d, int id) {
             }
             return v.focusable() && ui.focus(&v);
         };
-        return last(*below);
+        View *from = ui.focused();
+        if ((a.action == Action::Right && below && last(*below)) || (above && last(*above))) {
+            origin = from;
+            return true;
+        }
+        return false;
     };
     if (auto items = d.find("items"); items != d.end() && items->is_array()) {
         const std::string choice = d.value("choice", "items");

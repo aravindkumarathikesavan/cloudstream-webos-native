@@ -1,0 +1,414 @@
+diff --git a/image/src/service.cpp b/image/src/service.cpp
+index c0e2dea..d77708b 100644
+--- a/image/src/service.cpp
++++ b/image/src/service.cpp
+@@ -87,6 +87,7 @@ struct ImageService::Core {
+                 }
+                 net::HttpRequest http;
+                 http.url = req.url;
++                http.media_dns = true;
+                 http.timeout_ms = config.timeout_ms;
+                 http.max_response_bytes = config.max_download_bytes;
+                 http.headers = {{"Accept", "image/png, image/jpeg"}};
+diff --git a/net/include/wnk/net/http.hpp b/net/include/wnk/net/http.hpp
+index 76f4a7e..da3abfc 100644
+--- a/net/include/wnk/net/http.hpp
++++ b/net/include/wnk/net/http.hpp
+@@ -43,6 +43,7 @@ struct HttpRequest {
+     // Send through this proxy ("http://host:port", "socks5h://user:pass@host:port", ...); empty: direct.
+     // It may carry credentials: transports never log it.
+     std::string proxy;
++    bool media_dns = false;  // image requests on the shared HTTP client
+ };
+ 
+ enum class NetError {
+@@ -113,8 +114,12 @@ struct CurlOptions {
+     // servers that set a cookie on the playlist and check it on segments and keys. Never logged, never
+     // written to disk; gone with the transport. A request's own Cookie header is sent as well.
+     bool cookies = false;
++    bool media_dns = false;  // dedicated playback client
+ };
+ 
++// Empty restores the system resolver. Affects future direct media transfers only.
++void set_media_doh(std::string url);
++
+ // nullptr with *error set if libcurl.so.4 cannot be loaded.
+ std::unique_ptr<HttpTransport> make_curl_transport(const CurlOptions &options = {}, std::string *error = nullptr);
+ 
+diff --git a/net/include/wnk/net/http_stream.hpp b/net/include/wnk/net/http_stream.hpp
+index e1e61d0..c0b5f3f 100644
+--- a/net/include/wnk/net/http_stream.hpp
++++ b/net/include/wnk/net/http_stream.hpp
+@@ -40,6 +40,9 @@ struct HttpStreamOptions {
+     int max_retries = 3;                   // consecutive failed attempts before read() fails
+     int retry_backoff_ms = 300;            // doubled per consecutive failure, capped at 3 s
+     int max_redirects = 5;
++    size_t index_cache_bytes = 0;  // reuse file-end index reads across seeks
++    bool retry_rate_limit = false;  // short 429 waits on open and range reads
++    bool plain_initial_get = false;  // retry hosts which serve media only without Range at offset zero
+ };
+ 
+ struct HttpStreamStats {
+diff --git a/net/src/curl_transport.cpp b/net/src/curl_transport.cpp
+index b000d98..35e1dc1 100644
+--- a/net/src/curl_transport.cpp
++++ b/net/src/curl_transport.cpp
+@@ -18,6 +18,14 @@
+ namespace wnk::net {
+ namespace {
+ 
++std::mutex doh_mutex;
++std::string doh_url;
++
++std::string media_doh() {
++    std::lock_guard<std::mutex> lock(doh_mutex);
++    return doh_url;
++}
++
+ struct Transfer {
+     HttpResponse *response;
+     size_t max_bytes;
+@@ -135,7 +143,7 @@ class CurlTransport final : public HttpTransport {
+     }
+ 
+     ~CurlTransport() override {
+-        for (CURLM *m : idle_) api().multi_cleanup(m);
++        for (const auto &item : idle_) api().multi_cleanup(item.handle);
+         if (share_ != nullptr && api().share_cleanup != nullptr) api().share_cleanup(share_);
+     }
+ 
+@@ -170,7 +178,8 @@ class CurlTransport final : public HttpTransport {
+             return r;
+         }
+         CURL *h = c.easy_init();
+-        CURLM *m = take_multi();
++        const std::string doh = (options_.media_dns || req.media_dns) && req.proxy.empty() ? media_doh() : std::string();
++        CURLM *m = take_multi(doh);
+         if (h == nullptr || m == nullptr) {
+             if (h != nullptr) c.easy_cleanup(h);
+             if (m != nullptr) c.multi_cleanup(m);
+@@ -178,6 +187,13 @@ class CurlTransport final : public HttpTransport {
+             r.detail = "curl handle allocation failed";
+             return r;
+         }
++        if (!doh.empty() && c.easy_setopt(h, CURLOPT_DOH_URL, doh.c_str()) != CURLE_OK) {
++            c.easy_cleanup(h);
++            c.multi_cleanup(m);
++            r.error = NetError::Unsupported;
++            r.detail = "DNS over HTTPS unavailable. Select None in Network settings.";
++            return r;
++        }
+         Transfer t{&r, req.max_response_bytes, &c, h, sink};
+         char errbuf[CURL_ERROR_SIZE] = {};
+         curl_slist *headers = nullptr;
+@@ -271,7 +287,7 @@ class CurlTransport final : public HttpTransport {
+         }
+         c.easy_getinfo(h, CURLINFO_TOTAL_TIME, &r.total_seconds);
+         c.multi_remove_handle(m, h);
+-        give_multi(m);
++        give_multi(m, doh);
+         c.easy_cleanup(h);
+         c.slist_free_all(headers);
+         return r;
+@@ -280,37 +296,50 @@ class CurlTransport final : public HttpTransport {
+     // libcurl keeps connections (and TLS sessions on them) in the multi handle. Reusing idle ones
+     // saves a TCP and TLS handshake per request to the same server: segment after segment, about
+     // two round trips each (measured ~650 ms of a ~1 s request to a server 320 ms away).
+-    CURLM *take_multi() {
++    // Multi handles also retain DNS answers. Never borrow a connection from a
++    // different resolver, including when an old transfer finishes after a switch.
++    struct Idle {
++        CURLM *handle;
++        std::string doh;
++    };
++    CURLM *take_multi(const std::string &doh) {
+         {
+             std::lock_guard<std::mutex> lock(pool_mutex_);
+-            if (!idle_.empty()) {
+-                CURLM *m = idle_.back();
+-                idle_.pop_back();
++            for (size_t n = idle_.size(); n > 0; --n) {
++                if (idle_[n - 1].doh != doh) continue;
++                CURLM *m = idle_[n - 1].handle;
++                idle_.erase(idle_.begin() + (n - 1));
+                 return m;
+             }
+         }
+         return api().multi_init();
+     }
+ 
+-    void give_multi(CURLM *m) {
++    void give_multi(CURLM *m, const std::string &doh) {
++        CURLM *evicted = nullptr;
+         {
+             std::lock_guard<std::mutex> lock(pool_mutex_);
+-            if (idle_.size() < kMaxIdle) {
+-                idle_.push_back(m);
+-                return;
++            if (idle_.size() == 8) {
++                evicted = idle_.front().handle;
++                idle_.erase(idle_.begin());
+             }
++            idle_.push_back({m, doh});
+         }
+-        api().multi_cleanup(m);
++        if (evicted) api().multi_cleanup(evicted);
+     }
+ 
+-    static constexpr size_t kMaxIdle = 8;  // concurrent users: playback lanes, refresher, subtitles, UI
+     std::mutex pool_mutex_;
+-    std::vector<CURLM *> idle_;  // most recently used last
++    std::vector<Idle> idle_;
+     CurlOptions options_;
+ };
+ 
+ }  // namespace
+ 
++void set_media_doh(std::string url) {
++    std::lock_guard<std::mutex> lock(doh_mutex);
++    doh_url = std::move(url);
++}
++
+ std::unique_ptr<HttpTransport> make_curl_transport(const CurlOptions &options, std::string *error) {
+     if (api().easy_init == nullptr) {
+         if (error != nullptr) *error = api().error;
+diff --git a/net/src/http_stream.cpp b/net/src/http_stream.cpp
+index f727362..4b738c8 100644
+--- a/net/src/http_stream.cpp
++++ b/net/src/http_stream.cpp
+@@ -102,8 +102,25 @@ struct HttpStream::Impl {
+         cv.notify_all();
+     }
+ 
++    // Some demuxers revisit the file index several times while probing and seeking.
++    // A separate cursor leaves the main download intact during those reads.
++    std::vector<uint8_t> tail;
++    int64_t tail_pos = -1;
++    int64_t tail_start() const {
++        const auto span = std::min({opt.index_cache_bytes, opt.keep_behind_bytes, cap() / 2});
++        return size > static_cast<int64_t>(cap()) && span ? size - static_cast<int64_t>(span) : -1;
++    }
++
+     // Starts over at `pos`: drops the buffer and the transfer in flight.
+     void restart(int64_t pos) {
++        const auto start = tail_start();
++        if (start >= 0 && tail.empty() && write_pos == size && buf_start <= start) {
++            tail.resize(static_cast<size_t>(size - start));
++            const size_t at = static_cast<size_t>(start % static_cast<int64_t>(cap()));
++            const size_t first = std::min(tail.size(), cap() - at);
++            std::memcpy(tail.data(), ring.data() + at, first);
++            std::memcpy(tail.data() + first, ring.data(), tail.size() - first);
++        }
+         ++gen;
+         buf_start = write_pos = read_pos = pos;
+         eof = failed = false;
+@@ -120,7 +137,8 @@ struct HttpStream::Impl {
+     struct Verdict {
+         bool accept = false;
+         bool at_end = false;     // 416: nothing at or after `off`
+-        bool retry = false;      // 502/503/504
++        bool retry = false;
++        int delay_ms = 0;
+         NetError error = NetError::None;
+         long status = 0;
+         std::string why;
+@@ -178,6 +196,17 @@ struct HttpStream::Impl {
+         }
+         v.error = NetError::Protocol;
+         v.why = "HTTP " + std::to_string(st);
++        if (st == 429 && opt.retry_rate_limit && (!opened || seekable) && failures < (opened ? 2 : 1)) {
++            const auto after = header("retry-after");
++            size_t i = 0;
++            int64_t seconds = 0;
++            // Leave long or unknown Retry-After values to mirror fallback.
++            if (after.empty() || (parse_int(after, i, &seconds) && i == after.size() && seconds <= 8)) {
++                v.retry = true;
++                v.delay_ms = std::max(1000 << failures, static_cast<int>(seconds) * 1000);
++            }
++            return v;
++        }
+         v.retry = st == 502 || st == 503 || st == 504;
+         return v;
+     }
+@@ -229,7 +258,7 @@ struct HttpStream::Impl {
+             HttpRequest req;
+             req.url = url;
+             req.headers = opt.headers;
+-            req.headers.emplace_back("Range", "bytes=" + std::to_string(off) + "-");
++            if (off != 0 || !opt.plain_initial_get) req.headers.emplace_back("Range", "bytes=" + std::to_string(off) + "-");
+             req.timeout_ms = opt.stall_timeout_ms;
+             req.connect_timeout_ms = opt.connect_timeout_ms;
+             req.max_redirects = opt.max_redirects;
+@@ -298,7 +327,8 @@ struct HttpStream::Impl {
+                     fail(e, judged && !verdict.accept ? verdict.status : 0,
+                          "gave up after " + std::to_string(failures) + " attempts: " + detail);
+                 } else {
+-                    const int backoff = std::min(3000, opt.retry_backoff_ms << std::min(failures - 1, 10));
++                    const int backoff = std::max(verdict.delay_ms,
++                        std::min(3000, opt.retry_backoff_ms << std::min(failures - 1, 10)));
+                     WNK_LOGW(kCat, "%s: %s; reconnecting at %lld in %d ms", url.c_str(), detail.c_str(),
+                              static_cast<long long>(write_pos), backoff);
+                     cv.wait_for(lock, std::chrono::milliseconds(backoff), [&] { return quit || gen != my_gen; });
+@@ -371,7 +401,7 @@ bool HttpStream::seekable() const {
+ 
+ int64_t HttpStream::position() const {
+     std::lock_guard<std::mutex> lock(impl_->m);
+-    return impl_->read_pos;
++    return impl_->tail_pos >= 0 ? impl_->tail_pos : impl_->read_pos;
+ }
+ 
+ int64_t HttpStream::read(void *dst, size_t n) {
+@@ -381,6 +411,13 @@ int64_t HttpStream::read(void *dst, size_t n) {
+     if (n == 0) return 0;
+     for (;;) {
+         if (s.interrupted) return -1;
++        if (s.tail_pos >= 0) {
++            const auto left = static_cast<size_t>(s.size - s.tail_pos);
++            const size_t k = std::min(n, left);
++            if (k) std::memcpy(dst, s.tail.data() + (s.tail.size() - left), k);
++            s.tail_pos += static_cast<int64_t>(k);
++            return static_cast<int64_t>(k);
++        }
+         if (s.size >= 0 && s.read_pos >= s.size) return 0;
+         if (s.read_pos >= s.buf_start && s.read_pos < s.write_pos) {
+             const size_t cap = s.cap();
+@@ -403,6 +440,12 @@ bool HttpStream::seek(int64_t pos) {
+     Impl &s = *impl_;
+     std::lock_guard<std::mutex> lock(s.m);
+     if (pos < 0 || !s.opened) return false;
++    const auto start = s.tail_start();
++    if (!s.tail.empty() && pos >= start && pos <= s.size) {
++        s.tail_pos = pos;
++        return true;
++    }
++    s.tail_pos = -1;
+     if (pos >= s.buf_start && pos <= s.write_pos) {
+         s.read_pos = pos;
+         s.cv.notify_all();
+@@ -415,7 +458,13 @@ bool HttpStream::seek(int64_t pos) {
+         return true;
+     }
+     if (!s.seekable) return false;
+-    s.restart(pos);
++    if (start >= 0 && pos >= start && pos < s.size) {
++        if (s.buf_start != start || s.failed || s.eof) s.restart(start);
++        s.read_pos = pos;
++        s.cv.notify_all();
++    } else {
++        s.restart(pos);
++    }
+     return true;
+ }
+ 
+diff --git a/tests/unit/test_http_stream.cpp b/tests/unit/test_http_stream.cpp
+index a0eb176..1c81133 100644
+--- a/tests/unit/test_http_stream.cpp
++++ b/tests/unit/test_http_stream.cpp
+@@ -27,11 +27,13 @@ std::vector<uint8_t> pattern(size_t n) {
+ struct RangeTransport final : HttpTransport {
+     std::vector<uint8_t> data;
+     std::atomic<bool> ranges{true};
++    std::atomic<int> range_headers{0};
+     size_t ranged_requests = SIZE_MAX;  // later requests ignore Range, as if the server changed
+     size_t chunk = 4096;
+     std::chrono::microseconds chunk_delay{0};
+     std::mutex m;
+     std::vector<int64_t> offsets;     // Range start of each request
++    Headers scripted_headers;
+     std::deque<long> statuses;        // replaces the next responses' status (with an empty body)
+     std::deque<size_t> drop_after;    // the next connections fail after this many body bytes
+     std::atomic<int> active{0};
+@@ -55,7 +57,10 @@ struct RangeTransport final : HttpTransport {
+     HttpResponse serve(const HttpRequest &req, const async::CancellationToken &token, const HttpStreamSink &sink) {
+         int64_t off = 0;
+         for (const auto &[k, v] : req.headers) {
+-            if (k == "Range") off = std::atoll(v.c_str() + 6);
++            if (k == "Range") {
++                ++range_headers;
++                off = std::atoll(v.c_str() + 6);
++            }
+         }
+         long scripted = 0;
+         size_t drop = SIZE_MAX;
+@@ -77,7 +82,7 @@ struct RangeTransport final : HttpTransport {
+         const int64_t n = static_cast<int64_t>(data.size());
+         if (scripted != 0) {
+             r.status = scripted;
+-            if (!sink.on_response(scripted, {})) r.error = NetError::Cancelled;
++            if (!sink.on_response(scripted, scripted_headers)) r.error = NetError::Cancelled;
+             return r;
+         }
+         if (!ranges) off = 0;
+@@ -167,6 +172,19 @@ bool same(const std::vector<uint8_t> &got, const std::vector<uint8_t> &all, size
+ 
+ }  // namespace
+ 
++TEST("http stream: plain initial GET omits the default Range header") {
++    for (bool plain : {false, true}) {
++        auto t = std::make_shared<RangeTransport>(8192);
++        t->ranges = !plain;
++        auto options = small();
++        options.plain_initial_get = plain;
++        HttpStream stream(t, "https://test/file", options);
++        REQUIRE(stream.open());
++        CHECK(read_all(stream) == t->data);
++        CHECK_EQ(t->range_headers.load(), plain ? 0 : 1);
++    }
++}
++
+ TEST("http stream: Content-Range parsing") {
+     int64_t a = 0, b = 0, t = 0;
+     CHECK(parse_content_range("bytes 0-99/1234", &a, &b, &t));
+@@ -353,3 +371,52 @@ TEST("http stream: invalid URL and missing transport fail open") {
+     CHECK(!b.open());
+     CHECK(b.error() == NetError::Unsupported);
+ }
++
++TEST("http stream: repeated end index reads preserve the primary cursor") {
++    constexpr int64_t n = 1000003;
++    auto t = std::make_shared<RangeTransport>(n);
++    auto o = small();
++    o.index_cache_bytes = 16000;
++    HttpStream stream(t, "https://test/file", o);
++    REQUIRE(stream.open());
++    REQUIRE(stream.seek(n - 30));
++    CHECK(read_all(stream) == std::vector<uint8_t>(t->data.end() - 30, t->data.end()));
++    REQUIRE(stream.seek(100));
++    uint8_t buf[32];
++    REQUIRE(read_exact(stream, buf, sizeof buf) == sizeof buf);
++    REQUIRE(stream.seek(n - 12000));
++    CHECK_EQ(stream.position(), n - 12000);
++    CHECK(read_all(stream) == std::vector<uint8_t>(t->data.end() - 12000, t->data.end()));
++    REQUIRE(stream.seek(132));
++    REQUIRE(read_exact(stream, buf, sizeof buf) == sizeof buf);
++    CHECK(std::equal(buf, buf + sizeof buf, t->data.begin() + 132));
++    CHECK(t->requests() == std::vector<int64_t>({0, n - 16000, 100}));
++}
++
++TEST("http stream: retry transient range limits but stop on refusal") {
++    for (long status : {429, 403}) {
++        auto t = std::make_shared<RangeTransport>(1000000);
++        t->statuses = {0, status, 0};
++        auto o = small();
++        o.retry_rate_limit = true;
++        HttpStream stream(t, "https://test/file", o);
++        REQUIRE(stream.open());
++        REQUIRE(stream.seek(700000));
++        uint8_t b;
++        CHECK_EQ(stream.read(&b, 1), status == 429 ? 1 : -1);
++        CHECK_EQ(t->requests().size(), status == 429 ? size_t(3) : size_t(2));
++    }
++}
++
++TEST("http stream: only short rate limits warrant retrying open") {
++    for (bool brief : {false, true}) {
++        auto t = std::make_shared<RangeTransport>(8192);
++        t->statuses = {429, 0};
++        t->scripted_headers = {{"retry-after", brief ? "1" : "60"}};
++        auto o = small();
++        o.retry_rate_limit = true;
++        HttpStream stream(t, "https://test/file", o);
++        CHECK(stream.open() == brief);
++        CHECK_EQ(t->requests().size(), brief ? size_t(2) : size_t(1));
++    }
++}

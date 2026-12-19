@@ -8,6 +8,13 @@
 using namespace csweb::runtime;
 using nlohmann::json;
 
+TEST("media links preserve signed parameters while escaping spaces") {
+    CHECK_EQ(unescape_url(" \thttps://h.example/Movie 1.mkv?a=b c&sig=%2B+x%20y\r\n"),
+             std::string("https://h.example/Movie%201.mkv?a=b%20c&sig=%2B+x%20y"));
+    CHECK_EQ(unescape_url(R"(https:\/\/h.example\/a\u0020b)"), std::string("https://h.example/a%20b"));
+    CHECK_EQ(unescape_url("https://h.example/a\nb"), std::string("https://h.example/a\nb"));
+}
+
 TEST("unescape_url: JSON escapes a plugin left in a URL") {
     // PlayZTV (2026-11-18) gave "https:\/\/<host>\/playlist\/60311\/load-playlist-multi".
     CHECK_EQ(unescape_url(R"(https:\/\/h.example\/playlist\/1\/load)"), std::string("https://h.example/playlist/1/load"));

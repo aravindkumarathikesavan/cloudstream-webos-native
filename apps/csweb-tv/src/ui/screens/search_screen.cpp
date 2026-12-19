@@ -177,6 +177,7 @@ void SearchScreen::choose_source(Ui &ui) {
 }
 
 void SearchScreen::cancel() {
+    pending_.clear();
     for (auto &kv : running_) s_.runtime->cancel(kv.first);
     running_.clear();
 }
@@ -309,10 +310,11 @@ void SearchScreen::update_status() {
     size_t results = 0;
     for (const auto &g : groups_) results += g->items.size();
     std::string text;
-    if (!running_.empty()) {
+    if (!running_.empty() || !pending_.empty()) {
         std::string names;
         for (auto &kv : running_) names += (names.empty() ? "" : ", ") + kv.second;
-        text = "Searching " + std::to_string(running_.size()) + " of " + std::to_string(asked_) + " sources: " + names;
+        for (const auto &name : pending_) names += (names.empty() ? "" : ", ") + name;
+        text = "Searching " + std::to_string(running_.size() + pending_.size()) + " of " + std::to_string(asked_) + " sources: " + names;
     } else if (results == 0) {
         text = "Nothing found for “" + query_ + "”.";
     } else {
@@ -378,7 +380,28 @@ void SearchScreen::search(Ui &, const std::string &raw) {
     asked_ = active.size();
     skipped_ = !source_.empty() ? 0 : s_.plugins->providers().size() - std::min(active.size(), s_.plugins->providers().size());
     WNK_LOGI(kCat, "search: %zu of %zu sources", active.size(), s_.plugins->providers().size());  // not the query
-    for (const std::string &provider : active) {
+    if (s_.plugins->providers().empty()) {
+        status_->set_visible(true);
+        status_->set_text("No sources are loaded. Install plugins in Settings › Extensions.");
+        return;
+    }
+    if (active.empty()) {
+        status_->set_visible(true);
+        status_->set_text("No source matches the provider languages and media types chosen in Settings.");
+        return;
+    }
+    pending_.assign(active.begin(), active.end());
+    dispatch_searches();
+    update_status();
+}
+
+void SearchScreen::dispatch_searches() {
+    // Service.java shares four operation workers with details and playback. Leave one free.
+    constexpr size_t kConcurrentSearches = 3;
+    const std::string q = query_;
+    while (!pending_.empty() && running_.size() < kConcurrentSearches) {
+        const std::string provider = std::move(pending_.front());
+        pending_.pop_front();
         auto items = std::make_shared<std::vector<runtime::SearchResult>>();
         auto empty = std::make_shared<bool>(false);  // no results, or no search ("empty", "unsupported")
         auto id = std::make_shared<runtime::RuntimeClient::RequestId>(0);
@@ -391,7 +414,9 @@ void SearchScreen::search(Ui &, const std::string &raw) {
                 else if (ev == "empty" || ev == "unsupported") *empty = true;
             },
             core::guarded(life_.weak(), [this, provider, items, empty, id, q](bool ok, const std::string &error) {
-                running_.erase(*id);
+                // A cancelled request can finish after the same query is submitted again.
+                // A zero id is an inline failure, handled by the outer dispatch loop.
+                if (*id && !running_.erase(*id)) return;
                 if (q != query_) return;
                 if (!ok && items->empty() && !*empty) failed_.emplace_back(provider, error);
                 if (!items->empty()) {
@@ -411,6 +436,8 @@ void SearchScreen::search(Ui &, const std::string &raw) {
                     };
                     groups_.push_back(std::move(g));
                 }
+                if (!*id) return;
+                dispatch_searches();
                 update_status();
                 if (running_.empty()) {
                     size_t results = 0;
@@ -421,17 +448,6 @@ void SearchScreen::search(Ui &, const std::string &raw) {
             }));
         if (*id != 0) running_[*id] = provider;
     }
-    if (s_.plugins->providers().empty()) {
-        status_->set_visible(true);
-        status_->set_text("No sources are loaded. Install plugins in Settings › Extensions.");
-        return;
-    }
-    if (active.empty()) {
-        status_->set_visible(true);
-        status_->set_text("No source matches the provider languages and media types chosen in Settings.");
-        return;
-    }
-    update_status();
 }
 
 }  // namespace csweb::ui

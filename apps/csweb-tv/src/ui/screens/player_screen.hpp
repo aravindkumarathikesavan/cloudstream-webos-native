@@ -85,7 +85,7 @@ class PlayerScreen : public wnk::ui::Screen {
     void open_subtitles(wnk::ui::Ui &ui);
     // CloudStream's Tracks dialog (player_select_tracks): the stream's video qualities, then its audio.
     void open_tracks(wnk::ui::Ui &ui);
-    // CloudStream's resize button: the next of Fit, Stretch and Zoom, kept for every video (nextResize).
+    // CloudStream's resize button: the next of Fit, Stretch and Zoom, for this playback session (nextResize).
     void next_resize(wnk::ui::Ui &ui);
     void place_video(int width, int height);  // where the mode puts a picture of this size
     // Plays the current link again with `q` (automatic when empty), where it was.
@@ -93,6 +93,7 @@ class PlayerScreen : public wnk::ui::Screen {
     void select_external_subtitle(wnk::ui::Ui &ui, size_t index, bool by_itself = false);
     void auto_select_subtitles();
     void open_subtitle_delay(wnk::ui::Ui &ui);
+    void seek_relative(int64_t delta);
     int64_t seek_us(bool controls_hidden) const;
     void save_position();
     void play_next(wnk::ui::Ui &ui);
@@ -132,7 +133,7 @@ class PlayerScreen : public wnk::ui::Screen {
     std::vector<wnk::media::TrackInfo> tracks_;
     std::vector<wnk::media::VideoVariant> variants_;  // the adaptive stream's qualities
     player::PinnedQuality quality_;                     // picked in Tracks; reset for another link
-    int64_t reopen_at_us_ = wnk::media::kNoTime;        // where to continue after a quality change
+    int64_t reopen_at_us_ = wnk::media::kNoTime;        // continue after changing source or quality
     int external_sub_ = -1;  // index into subtitles_ when a plugin subtitle file is shown
     std::vector<std::shared_ptr<const wnk::media::SubtitleCue>> external_cues_;
     player::ResizeMode resize_ = player::ResizeMode::Fit;

@@ -41,7 +41,12 @@ SheetRow &SheetRow::set_checked(bool on) {
 SheetRow &SheetRow::set_box(bool on) {
     box_ = true;
     checked_ = on;
-    if (light_ == nullptr) set_icon("check");
+    // A checkbox only ever draws the light tick. Keep its frame when toggled.
+    if (light_ == nullptr) {
+        light_ = &add<IconView>(icon_url("check"));
+        lines_.width = -1;
+    }
+    light_->set_opacity(on ? 1 : 0);
     return *this;
 }
 
@@ -116,7 +121,7 @@ void SheetRow::layout_content(Ui &ui, const wnk::Rect &c) {
     const float icon = box_ ? kIcon - 10 : kIcon;
     const wnk::Rect at{c.x + c.w - kPadX - (kIcon + icon) * 0.5f, c.y + (c.h - icon) * 0.5f, icon, icon};
     light_->layout(ui, at);
-    dark_->layout(ui, at);
+    if (dark_) dark_->layout(ui, at);
 }
 
 void SheetRow::update(Ui &ui, float dt) {
@@ -124,7 +129,7 @@ void SheetRow::update(Ui &ui, float dt) {
     const bool focused = ui.is_focused(this);
     grow_.target = focused ? kGrow : 0;
     grow_.step(dt);
-    if (light_ == nullptr) return;
+    if (!dark_) return;
     // In a box the tick is on the box's colour, blue or dark: always white.
     const bool dark = !box_ && focused, light = box_ ? checked_ : !focused;
     if (dark_->visible() != dark) dark_->set_visible(dark);
@@ -132,7 +137,10 @@ void SheetRow::update(Ui &ui, float dt) {
 }
 
 void SheetRow::draw(Ui &ui) {
-    if (!in_view(*this)) return;
+    const bool visible = in_view(*this);
+    // The kit draws child icons even when the row skips its own draw call.
+    if (box_ && light_) light_->set_opacity(visible && checked_ ? 1 : 0);
+    if (!visible) return;
     auto &r = ui.renderer();
     const wnk::Rect f = frame();
     const bool focused = ui.is_focused(this);

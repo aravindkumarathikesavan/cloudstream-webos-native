@@ -51,7 +51,7 @@ PillButton &PillButton::set_icon(std::string icon) {
     if (!icon_.empty()) {
         icon_light_ = &add<IconView>(icon_url(icon_));
         icon_dark_ = &add<IconView>(icon_url(icon_, true));
-        icon_dark_->set_visible(false);
+        icon_dark_->set_opacity(0);
     }
     invalidate();
     return *this;
@@ -101,8 +101,9 @@ void PillButton::update(Ui &ui, float dt) {
     grow_.step(dt);
     if (icon_light_ && dark != shown_dark_) {
         shown_dark_ = dark;
-        icon_light_->set_visible(!dark);
-        icon_dark_->set_visible(dark);
+        // Both icons share a frame. Changing visibility would relayout the entire list on every key.
+        icon_light_->set_opacity(dark ? 0 : 1);
+        icon_dark_->set_opacity(dark ? 1 : 0);
     }
 }
 

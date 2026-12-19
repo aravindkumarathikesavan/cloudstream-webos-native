@@ -3,6 +3,7 @@
 #define WNK_TEST_MAIN
 #include "wnk_test.hpp"
 
+#include "ui/dialogs/plugin_dialog_host.hpp"
 #include "ui/widgets/icons.hpp"
 #include "ui/widgets/sheet_row.hpp"
 
@@ -56,6 +57,12 @@ class FakeRenderer : public render::Renderer {
 struct Env {
     FakeRenderer r;
     Ui ui{r, Theme{}};
+    void press(input::Action action) {
+        input::ActionEvent e;
+        e.action = action;
+        e.phase = input::Phase::Press;
+        ui.handle(e);
+    }
     void frame() {
         ui.update(1.0f / 60);
         r.begin_frame(1920, 1080);
@@ -114,4 +121,95 @@ TEST("of a long list only the rows in view are drawn") {
     for (int i = 0; i < 240; i++) env.frame();
     CHECK(drawn("Server 300"));
     CHECK(!drawn("Server 0"));
+}
+
+TEST("provider checkboxes follow remote presses without repeating layout") {
+    for (int count : {12, 49, 71, 150}) {
+        Env env;
+        csweb::runtime::RuntimeClient client({}, {});
+        csweb::ui::PluginDialogHost host(client, "/tmp");
+        using json = nlohmann::json;
+        json rows = json::array();
+        for (int i = 0; i < count; ++i) {
+            rows.push_back({{"type", "checkbox"}, {"key", std::to_string(i)}, {"text", "Channel " + std::to_string(i)}, {"checked", false}});
+        }
+        const json scroll = {{"type", "column"}, {"scroll", true}, {"children", rows}};
+        const json save = {{"type", "button"}, {"key", "save"}, {"text", "Save"}};
+        const json view = {{"type", "column"}, {"children", json::array({scroll, save})}};
+        host.handle(env.ui, {{"event", "dialog"}, {"dialog", 1}, {"title", "Channels"}, {"view", view}});
+        for (int frame = 0; frame < 3; ++frame) env.frame();
+        const auto layouts = env.ui.stats().layouts;
+        for (bool reverse : {false, true}) {
+            for (int n = 0; n < count; ++n) {
+                const int i = reverse ? count - n - 1 : n;
+                if (n) env.press(reverse ? input::Action::Up : input::Action::Down);
+                auto *row = dynamic_cast<SheetRow *>(env.ui.focused());
+                CHECK(row && row->name == "plugin.dialog.v." + std::to_string(i));
+                CHECK(row->screen_rect().y >= 0 && row->screen_rect().bottom() <= 1080);
+                env.press(input::Action::Confirm);
+                CHECK(row->checked() == !reverse);
+                env.frame();
+            }
+        }
+        CHECK_EQ(env.ui.stats().layouts, layouts);
+        env.press(input::Action::Right);
+        CHECK(env.ui.focused()->name == "plugin.dialog.v.save");
+        host.runtime_gone(env.ui);
+    }
+}
+
+TEST("plugin action bars stay fixed while only the settings list scrolls") {
+    using json = nlohmann::json;
+    for (bool explicit_list : {true, false}) {
+        for (bool footer : {true, false}) {
+            Env env;
+            csweb::runtime::RuntimeClient client({}, {});
+            csweb::ui::PluginDialogHost host(client, "/tmp");
+            const json save = {{"type", "button"}, {"key", "save"}, {"text", "Save settings"}};
+            const json header = {{"type", "column"}, {"children", json::array({{{"type", "label"}, {"text", "Channels"}}, save})}};
+            const json close = {{"type", "button"}, {"key", "close"}, {"text", "Close"}};
+            auto rows = json::array();
+            for (int i = 0; i < 70; ++i)
+                rows.push_back({{"type", "checkbox"}, {"key", std::to_string(i)}, {"text", "Channel " + std::to_string(i)}});
+            auto children = json::array({header});
+            if (explicit_list) children.push_back({{"type", "column"}, {"scroll", true}, {"children", rows}});
+            else for (const auto &row : rows) children.push_back(row);
+            if (footer) children.push_back(close);
+            const json view = {{"type", "column"}, {"children", children}};
+            host.handle(env.ui, {{"event", "dialog"}, {"dialog", 1}, {"view", view}});
+            for (int i = 0; i < 3; ++i) env.frame();
+            auto *top = env.ui.focused();
+            REQUIRE(top && top->name == "plugin.dialog.v.save");
+            const auto y = top->screen_rect().y;
+            env.press(input::Action::Down);
+            env.frame();
+            auto *first = env.ui.focused();
+            REQUIRE(first && first->name == "plugin.dialog.v.0");
+            View *bottom = nullptr;
+            if (footer) {
+                env.press(input::Action::Right);
+                bottom = env.ui.focused();
+                REQUIRE(bottom && bottom->name == "plugin.dialog.v.close");
+                env.press(input::Action::Up);
+                REQUIRE(env.ui.focused() == first);
+            }
+            const auto limit = bottom ? bottom->screen_rect().y : 1080.f;
+            for (int i = 1; i < 70; ++i) {
+                env.press(input::Action::Down);
+                env.frame();
+                auto *focused = env.ui.focused();
+                REQUIRE(focused && focused->name == "plugin.dialog.v." + std::to_string(i));
+                CHECK_EQ(top->screen_rect().y, y);
+                if (bottom) CHECK_EQ(bottom->screen_rect().y, limit);
+                CHECK(focused->screen_rect().y >= top->screen_rect().bottom());
+                CHECK(focused->screen_rect().bottom() <= limit);
+            }
+            CHECK(first->screen_rect().y < y);
+            env.press(footer ? input::Action::Left : input::Action::Right);
+            CHECK(env.ui.focused() == top);
+            env.press(input::Action::Down);
+            REQUIRE(env.ui.focused() && env.ui.focused()->name == "plugin.dialog.v.69");
+            host.runtime_gone(env.ui);
+        }
+    }
 }

@@ -310,6 +310,23 @@ if (CSWEB_RUNTIME_DOWNLOAD)
 elseif (NOT CSWEB_LEGACY)
     if (WNK_WEBOS AND EXISTS "${_csweb_root}/runtime/dist/runtime-aarch64/lib/ld-musl-aarch64.so.1")
         list(APPEND _csweb_runtimes "${_csweb_root}/runtime/dist/runtime-aarch64")
+        # Older firmware curl predates DoH. Use the same pinned HTTP library as the
+        # legacy package, with the trust roots already shipped in this runtime.
+        set(_csweb_curl "${CMAKE_BINARY_DIR}/csweb-libcurl")
+        set(_csweb_ca "${CMAKE_CURRENT_BINARY_DIR}/native-trust")
+        file(MAKE_DIRECTORY "${_csweb_ca}")
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        execute_process(COMMAND "${Python3_EXECUTABLE}" "${_csweb_root}/tools/export-runtime-ca.py"
+            "${_csweb_root}/runtime/dist/runtime-aarch64/trust/cacerts" "${_csweb_ca}/ca-bundle.pem"
+            COMMAND_ERROR_IS_FATAL ANY)
+        get_filename_component(_csweb_ndk "${WNK_NDK_PREFIX}" DIRECTORY)
+        get_filename_component(_csweb_ndk "${_csweb_ndk}" DIRECTORY)
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E env "WEBOS_NDK=${_csweb_ndk}"
+            "${_csweb_root}/tools/build-libcurl-webos.sh" "${_csweb_curl}"
+            "/media/developer/apps/usr/palm/applications/${CSWEB_APP_ID}/native-trust/ca-bundle.pem"
+            COMMAND_ERROR_IS_FATAL ANY)
+        list(APPEND _csweb_bundled_libs "${_csweb_curl}/lib/libcurl.so.4")
+        list(APPEND _csweb_extra_dirs "${_csweb_curl}/licenses-libcurl" "${_csweb_ca}")
     elseif (WNK_WEBOS)
         message(WARNING "CSWeb TV: runtime/dist/runtime-aarch64 missing; the package will not run plugins")
     endif ()
@@ -410,9 +427,10 @@ if (WNK_BUILD_TESTS)
     target_compile_definitions(csweb_test_pill_button PRIVATE CSWEB_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
     add_test(NAME csweb.pill_button COMMAND csweb_test_pill_button)
     add_executable(csweb_test_sheet_row tests/test_sheet_row.cpp src/ui/widgets/sheet_row.cpp src/ui/widgets/icons.cpp
-                   src/ui/theme/theme.cpp)
+                   src/ui/theme/theme.cpp src/ui/dialogs/plugin_dialog_host.cpp src/ui/widgets/glass_dialog.cpp
+                   src/ui/widgets/pill_button.cpp)
     target_include_directories(csweb_test_sheet_row PRIVATE "${PROJECT_SOURCE_DIR}/tests/unit" "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(csweb_test_sheet_row PRIVATE wnk_app)
+    target_link_libraries(csweb_test_sheet_row PRIVATE wnk_app csweb_core)
     add_test(NAME csweb.sheet_row COMMAND csweb_test_sheet_row)
     add_executable(csweb_test_fallback_fonts tests/test_fallback_fonts.cpp)
     target_include_directories(csweb_test_fallback_fonts PRIVATE "${PROJECT_SOURCE_DIR}/tests/unit")
